@@ -92,7 +92,7 @@ for small screens. The mobile rules live in one section at the end of
 | `routingService.js` | Keyword rule matching and precedence |
 | `addressedRecipient.js` | Reads the greeting ("Dear Dare,") and resolves it to an agent |
 | `defaultRoutingRules.js` | The starter rules (incl. `Software (Advanced)`), seeded when none exist |
-| `workloadService.js` | Workload, unattended claiming, `moveTicket`, rebalancing |
+| `workloadService.js` | Workload, unattended claiming, `moveTicket` |
 | `handoverService.js` | Handover offers, queue, expiry, reroute |
 | `settingsService.js` | Admin-configurable values (`Setting` table, env defaults) |
 | `intakeScreening.js` | Deterministic gate — recall notices, greeting banners, RFC 3834 headers, ignored subjects/senders, and internal mail that only **copied** the mailbox → `skipped_automated` |
@@ -224,9 +224,8 @@ assignment engine and the balancer.
 **Unattended claiming** — a `NEW` ticket becomes claimable by a teammate after
 `UNATTENDED_CLAIM_HOURS` (default 4). Admins are exempt.
 
-**Rebalancing** — moves one ticket at a time, then recalculates. Only agents who
-belong to an assignment group take part (a team-less admin would otherwise always
-look quietest).
+**Assignment rotation** — default routing picks the least recently assigned
+eligible agent. Open-ticket counts enforce eligibility caps.
 
 **Handovers are offers** — the ticket keeps its owner, status, group and SLA
 until the recipient accepts, so a pending request counts toward nobody's
@@ -373,13 +372,48 @@ Remove a confirmed one with `--ticket`. Pinned by `test-intake-screening` K1–K
 **Email relevance triage** — `emailTriageService` runs only after deterministic
 screening and thread resolution, and only for new-ticket candidates. Groq may
 recommend `ticket`, `skip`, or `review`; it never chooses category, priority,
-assignment group, or agent. `skipped_non_ticket` requires a valid high-confidence
-result, an allowlisted reason, the approved-sender policy, no attachment, no
-local action signal, and a successfully persisted `EmailTriageDecision`. Every provider,
+assignment group, or agent. `ai_review` interprets intent contextually: clear
+requests create tickets, ambiguous non-requests return `held_for_review`, and
+confident non-requests return `skipped_non_ticket`. The legacy `auto_skip` mode
+retains its broad action-word veto. Suppression requires an allowlisted reason,
+the sender policy, no attachment, the local request/security safeguards and a
+persisted decision. `intakeReviewService` retains held and suppressed messages
+encrypted in `EmailIntakeReview`, provides administrator-only audited release/
+dismissal, and exports reviewed labels. Release uses an internal unforgeable
+approval through normal intake, routing and assignment. Clear requests still
+create tickets with attachments; AI-rejected or uncertain messages with files
+enter review. Encrypted holds retain attachment metadata and source/cache
+identity; administrator-only downloads reuse the shared fetch service, and
+approval transfers the same metadata to the ticket. Unknown attachment
+manifests must be recovered from the source before release.
+Pending holds notify active administrators in-app. The configured active staff
+IDs in `intakeReviewAlertAgentIds` also receive durable email alerts, enqueued
+atomically with the hold through mailer.js and the existing Notification table.
+Replays create no duplicate alert; email provider failures use normal retries.
+Shadow performs real model calls on new candidates but takes no model action.
+Every provider,
 validation, configuration, or persistence failure fails open to ticket
 creation. The admin Profile → Settings surface owns the runtime mode, threshold,
 sender/reason allowlists, metrics, and emergency stop; the Groq key is an
 environment secret only.
+
+**Staff-sent email gate** — `staffIntakePolicy.js` runs after threading for
+Graph, IMAP and Power Automate intake. Emails from registered agent/admin
+accounts auto-create only when fresh sender-written text contains an explicit
+support action or direct personal problem, and the destination is the shared
+helpdesk on To, another active staff account on To, or an unambiguously named
+staff colleague with the helpdesk copied. Approval chains, reports, updates,
+acknowledgements, missing text and unclear recipients go to intake review;
+the AI cannot override this gate, even when AI is disabled. Old reply/forward
+subjects, signatures and quoted history provide no request evidence. Clear
+staff-to-colleague requests take precedence over internal-copy screening.
+Ordinary employee email keeps its existing rules. Strong automated/recall
+signals are still screened normally; staff-authored human announcements,
+including otherwise permitted induction notices, require a clear request or
+review. Known existing-ticket replies attach normally, and an administrator's
+explicit review approval uses the existing internal bypass. Holds retain files
+and use the existing review alerts. Availability, group, skill and assignment
+rules remain the assignment engine's responsibility.
 
 **Session lifetime** — browser sign-in uses a 12h HttpOnly, SameSite=Strict
 cookie (Secure in production); localStorage holds only an opaque account-change
@@ -483,6 +517,20 @@ Reuse it; do not write a bare `update` for ownership.
 - Tests must never touch the application database (the Supabase PostgreSQL) — see below.
 
 ## Commands
+
+### Deployment source fidelity
+
+The Ubuntu image history includes frontend releases that copied only
+`client/dist`, leaving older `client/src` inside the image. An image export is
+therefore not proof that its source matches the interface it serves. Before
+rebuilding a frontend, compare its live HTML entry and referenced bundles with
+the intended source and recent deployment notes. Verify My Tickets, Team
+Tickets, System Status, the current dashboard, personal dashboard panels and
+intake review in the served interface. Do not verify an arbitrary first asset
+from the assets directory: older hashed files can remain beside current ones.
+Deploy matching `client/src`, public assets, build inputs and `client/dist`
+together. The corrected baseline is
+`helpdesk:restore-current-frontend-2026-11-23`; its backend retains AI review.
 
 ```bash
 npm run dev                  # root: API :4000 + UI :5173 via concurrently

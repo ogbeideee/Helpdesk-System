@@ -1,4 +1,4 @@
-# Workload, unattended tickets and rebalancing
+# Workload and unattended tickets
 
 ## Workload
 
@@ -56,38 +56,13 @@ Before reassignment, a ticket whose current group differs from its
 `originatingTeamId` is returned to that original group, so the right team picks
 it up. `originatingTeamId` itself is never modified.
 
-## Rebalancing
-
-A significant imbalance is a gap of **3 or more** open tickets
-(`REBALANCE_THRESHOLD`). The balancer moves **one ticket, then recalculates**,
-so a busy agent is drained gradually rather than dumped on the first idle
-colleague.
-
-What it moves, in order:
-
-1. a NEW ticket in the receiving agent's own group
-2. a NEW ticket from any group
-3. an IN_PROGRESS ticket - only when the gap is still at or above the threshold
-   and no NEW ticket qualifies
-
-CLOSED tickets are never moved, and the receiving agent must meet the skill
-level the routing rules require. Only agents who belong to an assignment group
-take part: a team-less account would otherwise always look like the quietest
-and attract every move.
-
-Runs every `REBALANCE_INTERVAL_MS` (default 5 min; `0` disables), bounded by
-`REBALANCE_MAX_MOVES` per cycle so it can never spin. An admin can trigger one
-at `POST /api/workload/rebalance`, with `{ "dryRun": true }` to see the next
-move without making it.
-
 ## Concurrency
 
 Every ownership change goes through `moveTicket`, which uses a conditional
 update with the expected current owner in the WHERE clause. If another worker
 moved the ticket first, zero rows match and the caller is told, rather than
 overwriting their decision. Two agents racing for the same ticket cannot both
-win, replaying a stale move is a no-op, and the background balancer is safe
-alongside live traffic. Overlapping cycles are also prevented by a guard.
+win, and replaying a stale move is a no-op.
 
 ## Notifications
 

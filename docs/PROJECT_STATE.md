@@ -3,7 +3,7 @@
 Current checkpoint. Update this at the end of every task.
 Architecture and conventions live in `../CLAUDE.md`.
 
-_Last updated: 2026-10-21_
+_Last updated: 2026-12-16_
 
 ## Current Phase
 
@@ -15,6 +15,364 @@ not the quietest agent's — and a birthday or farewell notice opens no ticket a
 all.)
 
 ## Completed
+
+- **Ubuntu release reconciliation (2026-12-16).** Read-only host inspection
+  identified the running `helpdesk:provisioning-routing-2026-12-04` image as
+  `sha256:485e1eb11a824b26211cf9dd19b25d1fc3e700f2c61075328066dbaa2a37fec3`.
+  Its HTML references `index-DO5ryLvb.js`. The deployed-source commits match
+  236 of the 238 inspected source, configuration, asset and migration files
+  after accounting for line endings. The two differences are the client test
+  script in `client/package.json` and the existing Git dependency lockfile
+  (newer `body-parser` and `vite`). All 19 applied migration names on the live
+  database match the Git migration directories. The regression batch keeps the
+  local removal of an unused rebalance API client method separate. This is a
+  source reconciliation, and a clean build can produce different asset hashes
+  from the overlay image. The preview-only triage helper belongs to the
+  regression batch because the image did not contain it.
+  The release workflow now browser-tests the candidate by image ID and records
+  the same ID in the artifact. The Ubuntu deploy script verifies the artifact,
+  its revision label and the running image ID. Local Chromium exercised the
+  browser scenario against production-mode Node and disposable PostgreSQL.
+  The Docker-based check awaits a runner with Docker. The existing production
+  dependency audit currently blocks packaging. The running service was left
+  on its existing image.
+
+- **Project improvement review (2026-12-16).** Local client checks passed.
+  Recommended capturing and verifying the deployed release from a reviewed
+  commit, adding browser smoke tests, and tracking stalled mail queues and
+  intake review age. Production and server suites were outside this review.
+
+- **Email provisioning rotation deployed (2026-12-04).** Incoming email
+  account creation requests rotate among the configured provisioning agents.
+  The configured addressee has priority when explicitly addressed and eligible.
+  When neither provisioning agent is eligible, the ticket awaits assignment.
+
+- **Closed-ticket reopen email deployed (2026-12-03).** A requester reply
+  that reopens a closed ticket queues a durable email for its current assignee
+  in the same transaction as the reopen. The email integration suite verifies
+  one direct delivery through the retry worker.
+
+- **False-positive transport ticket removed (2026-12-03).** Intake labeled
+  INC-002103 as logistics but accepted it as an actionable support request.
+  Audited deletion removed its active response breach. The completed-cycle
+  SLA rate for the owner remained 58% (21 of 36).
+
+- **Ticket reminders moved to Fridays (2026-12-01).** Production queues
+  the personal ticket reminder and administrator team summary every Friday
+  at noon Lagos time. Both email subjects now say Weekly.
+
+- **Workload-based routing removed (2026-12-01).** Default assignment rotates
+  among eligible agents by oldest assignment timestamp. Removed the background
+  balancer and manual rebalance endpoint and deployed the change to production.
+  INC-002096 was reassigned to Bashir
+  Oladipo through the audited ownership service.
+
+- **Ibiyemi excluded from workload balancing (2026-11-25).** The
+  configured addressed workload exemption also excludes the agent from
+  sending or receiving tickets through the balancer. Restored INC-002076
+  to Ibiyemi and verified the rebalance guard against that ticket.
+
+- **Direct email recipient routing deployed (2026-11-25).** When the
+  greeting supplies no name, a single staff recipient on To can supply
+  the assignment hint. The assignment engine still checks eligibility.
+  Replayed the original message for INC-002076 and corrected its owner
+  to Ibiyemi Aboyewa through the audited ownership service.
+
+- **Daily ticket reminders deployed (2026-11-25).** At 12:00
+  Lagos time, active staff receive a personal workload email and active
+  admins also receive the team digest. Counts use current ownership and
+  state. Resolution rate includes tickets awaiting closure and closed
+  tickets, while closure rate includes only closed tickets. The existing
+  durable mail worker handles delivery and retries. No migration required.
+
+- **Explicit staff-sender gate deployed (2026-11-25).**
+  User clarified that clear requests to the shared helpdesk OR another agent
+  may create tickets. Added `staffIntakePolicy.js` before the AI decision for
+  the three production email channels. Registered agent/admin senders need
+  explicit fresh request/problem evidence plus a supported helpdesk/colleague
+  destination; approval chains, reports, acknowledgements, missing text and
+  unclear recipients enter review regardless of model vote or mode. Clear
+  colleague requests can pass with the helpdesk copied. Ordinary employee
+  intake, existing-ticket threading, strong automated screening, review-file
+  retention, recipient alerts and assignment-engine eligibility remain intact.
+  The new staff scope also sends non-request staff induction notices to review.
+  Added `test-staff-intake`; full server run passed 56/56, with subsequent
+  focused screening/staff checks covering the induction precedence refinement.
+  No migration or frontend change. Two-file image overlay and verification/
+  rollback scripts are prepared under `.scratch/staff-intake-2026-11-23`.
+  Production is still on `review-attachments-alerts-2026-11-23`: SSH to the
+  existing Ubuntu server times out, while HTTPS health is 200 and its live
+  frontend entry remains `index-DO5ryLvb.js`. Requested restored SSH access or
+  another approved deployment route; do not claim this staff rule is live.
+
+- **INC-002067 investigation (2026-11-23, read-only).** The live v3 model
+  explicitly recommended `ticket`, intent `support_request`, confidence 95%,
+  reason `hardware_request`; final policy `requires_action`. Created 11:42:07
+  Lagos time through Power Automate. No attachment or review record exists.
+  Source-header re-read confirmed a registered staff sender and a configured
+  intake address on To (not Cc), so the internal-copy exclusion correctly did
+  not match. Sender-written text greets Andra and contains approval wording,
+  with no detected explicit helpdesk-directed request. The user identifies
+  this as a false positive: current relevance scope confuses a hardware
+  procurement/approval conversation with a new helpdesk support request.
+  No ticket, settings or code changed in this investigation.
+
+- **Attachment review and email alerts deployed (2026-11-23).** Deleted only
+  INC-002064 at the user's request, with a retained deletion audit and private
+  backup `backups/deleted-INC-002064-2026-11-23.json`; original mailbox email and
+  cached bytes were not deleted. Deployed
+  `helpdesk:review-attachments-alerts-2026-11-23` on top of the corrected current
+  frontend. AI-rejected/uncertain messages with attachments now enter review,
+  while clear requests remain tickets. Cached legacy attachment veto decisions
+  are reevaluated under this rule. Encrypted holds retain attachment metadata
+  and source/cache identity; admin-only downloads are inert/nosniff/no-store,
+  and approval transfers files into normal ticket attachment rows. Unknown
+  manifests require source recovery before approval. Added durable held-message
+  email alerts through mailer.js and the existing Notification delivery worker,
+  atomically queued with each new hold and deduplicated by message identity.
+  Configured `intakeReviewAlertAgentIds=81,400` after verifying both active admin
+  accounts; no addresses hardcoded in source. Setup confirmations recorded as
+  delivered for both recipients (Notification 2592 and 2593). Sender/reason
+  policy, model, threshold, AI review mode and assignment protections preserved.
+  All 55 server suites, all client checks and production build passed; release
+  context secret scan clean (95 text files). Extra attachment download/auth,
+  cached-decision, transfer, unknown-manifest and alert delivery/deduplication
+  assertions passed. No new migration required. Verified public health and
+  actual HTML-referenced JS assets: `index-DO5ryLvb.js` and
+  `SettingsPage-h5tqJvzz.js`, including retained navigation/personal panels.
+  Release copies matching frontend source and clears stale dist assets in the
+  image before copying the new bundle.
+
+- **INC-002064 intake explanation (2026-11-23, read-only).** Verified the
+  persisted decision: Groq recommended skip at 95% for an informational
+  announcement, but final action was `ticket_candidate` because policy code
+  was `attachment_present`. One attachment is stored; no review item exists.
+  Ticket created 09:31:59 Lagos time, before AI review was enabled at 09:36:38.
+  The new AI review policy also currently preserves ticket creation for all
+  attachments, so that shape is not fixed merely by the mode change. No ticket
+  or configuration was changed during this investigation. Distinguish the
+  settings table's model recommendation from the final intake action.
+
+- **Frontend regression repaired (2026-11-23).** The first AI intake release
+  rebuilt stale frontend source embedded in the old image and overwrote newer
+  dist-only UI releases. Recovered the current frontend from the retained local
+  source and deployed `helpdesk:restore-current-frontend-2026-11-23` on top of
+  the AI intake image; no backend, database, ownership or intake-mode rollback.
+  Image now contains matching frontend source, public assets, build inputs and
+  compiled output. All client checks passed; production build and 87 text-file
+  release-context secret checks passed. Browser verification in the user's
+  existing signed-in Chrome tab confirmed modern dashboard, My Tickets and
+  Team Tickets navigation, populated personal queue/SLA panels, saved views,
+  System Status with operational API/database, and Settings with AI review
+  selected plus Intake review available. Returned the browser to the dashboard.
+  Current entry `index-CAOKursb.js`, stylesheet `index-CYE3h9YQ.css`, referenced
+  Settings chunk `SettingsPage-BeXDM044.js`. Older hashed chunks may coexist;
+  inspect the HTML entry and its referenced dependency graph, not the first
+  file matching a chunk prefix. Previous release health/asset checks were
+  insufficient to detect missing features. Added a deployment fidelity rule
+  to AGENTS.md. Public health and single application instance verified;
+  `ai_review`, its migration, model and assignment protections remain active.
+
+- **AI intake deployed and enabled (2026-11-23).** Ubuntu now runs
+  `helpdesk:ai-intake-review-2026-11-23`, built from the live
+  `signature-only-staff-2026-11-20` baseline with 22 scoped intake files;
+  unrelated local changes were excluded. Migration
+  `20261123090000_intake_review` (commit `46ffca2`) applied successfully.
+  Explicitly enabled `intakeRelevanceMode=ai_review` at the existing 95%
+  threshold and preserved all other policy settings. Live model remains
+  `qwen/qwen3.8-27b`, with shipped prompt `email-relevance-v3`. Real-provider
+  synthetic checks: operational and welcome broadcasts excluded, direct and
+  mixed announcement/request incidents preserved, quoted-only unmatched reply
+  held for review. Provider check exposed reason-code labels reused as intent;
+  added narrowly enumerated semantic aliases, with invalid/unknown labels still
+  failing open, and regression assertions. Four intake suites passed against
+  the staged live-source release; production build and secret scan passed.
+  Public health, review endpoint 401, settings bundle hash and one-container
+  invariant verified. Settings asset: `SettingsPage-BE-MkbTp.js`, SHA256
+  `edc991cdfb94a9b5ad4ec3893c1eac113614c753f0438624c2f8b28cf5ed995d`.
+  Preserved addressed exemption 402 and balancing exclusions INC-002027,
+  INC-002032, INC-001949, INC-001974, INC-002056. Previous image and compose
+  override backup retained on Ubuntu for rollback; additive migration remains
+  compatible with the previous image. No synthetic tickets were created.
+
+- **User-authorized false-positive cleanup (2026-11-23).** Removed only
+  INC-002041, INC-002015, INC-002013 and INC-001994 from the application
+  database in one audited transaction, after locking rows and checking titles.
+  Post-commit verification found none remaining and retained a deletion audit
+  for each. A private git-ignored archive of affected records is at
+  `backups/cleanse-four-tickets-2026-11-23.json`. Source mailbox mail was not
+  changed. The earlier historical review report is a pre-cleanup snapshot.
+
+- **AI-assisted intake and historical review (2026-11-23, local; not deployed).**
+  Added explicit `ai_review` mode with six intent classes, minimal sender/header
+  context, contextual create/hold/exclude policy, direct/security safeguards,
+  recorded token usage and shipped prompt version v3. Shadow now makes real
+  calls for new candidates instead of returning early. All ticket decisions
+  remain backend-owned; existing-ticket replies bypass relevance assessment.
+  Added migration `20261123090000_intake_review` for intent/usage fields and
+  encrypted recoverable review records. Admin Settings now lists pending,
+  excluded, dismissed and released messages, with separate quoted history,
+  audited note-required release/dismissal, leased retries and reviewed-example
+  export. Existing ticket corrections also become labeled evaluation examples;
+  no automatic training or broad exclusions. Holds notify active admins once
+  through the existing in-app Notification table and create no ticket/SLA/email.
+  Provider or hold-storage failures fail open; attachments preserve tickets.
+  Full server run passed 55/55 suites, subsequent affected suites passed after
+  refinements, all client checks and production build passed. Tracked-file and
+  eight new implementation-file secret scans clean. Application migration and
+  runtime mode have NOT been changed. Preserve current deployment settings
+  and evaluate shadow evidence before enabling AI review.
+
+- **Historical intake audit (2026-11-23).** Read-only review of all 103 retained
+  email tickets with bounded Groq assessments; no ticket/state/owner was
+  changed. Final result: 14 likely false positives, 1 announcement confirmed by
+  the user, 13 additional cases needing review, no unresolved provider errors.
+  The private report with original titles (email address redacted), reasons,
+  reply counts and attachment counts is at
+  `server/data/intake-audit-2026-11-23/report.md` (git-ignored). Recommendations
+  concern initial messages; later conversation may contain genuine work.
+  Historical To/Cc and threading evidence cannot be reconstructed from rows.
+
+- **New-ticket intent hardening (2026-11-23, local; not deployed).** Added
+  `newTicketIntent.js` after threading: unmatched Re: messages with positively
+  parsed history and no fresh prose are skipped, as are operational suspension
+  broadcasts matching the supported announcement grammar. Both screenshot
+  examples are regression fixtures using synthetic sender details. Real files,
+  forwards, missing cleaned text, additional requests and induction subjects
+  preserve intake. Existing-ticket replies bypass the new gate. Empty cleaned
+  text no longer falls back to quoted raw text in classification, routing or
+  Groq triage. Added the new suite to the server runner; 25 policy cases plus
+  database/thread/notification/attachment/routing checks pass. Fourteen distinct
+  relevant suites pass on disposable PostgreSQL; tracked-file secret scan clean.
+  Existing live false positives have not been changed. The announcement grammar
+  is intentionally narrow; other operational notice wording remains eligible
+  for intake and the existing relevance gate. See `email-relevance-triage.md`.
+
+- **Signature-only staff email (2026-11-20).** Deployed
+  `helpdesk:signature-only-staff-2026-11-20`. After thread matching, intake
+  skips mail from active staff containing only a recognized signature, with
+  subject safeguards and no non-decorative attachment. Verified against
+  INC-002057. The broader reply policy continues in shadow mode.
+
+- **Email intent shadow checks (2026-11-20).** Deployed
+  `helpdesk:email-intent-shadow-2026-11-20`. The intake audit records the
+  proposed action and reason for unmatched replies and replies to completed
+  tickets. The preview uses sender-written text and distinguishes empty text
+  from unavailable text. Production ticket and SLA decisions still use the
+  existing policy. The four email ingestion, source and triage suites passed.
+
+- **Wrapped greetings (2026-11-20).** Deployed recognition of Good Day
+  greetings, including Outlook wrapping Good and Day onto adjacent lines.
+  Reassigned INC-002056 to Ibiyemi and verified its balancing exclusion.
+
+- **Ibiyemi addressed-ticket routing (2026-11-20).** Production exempts
+  Ibiyemi from the initial workload cap for eligible tickets addressed to him
+  by name and excludes those assignments from rebalancing while he owns them.
+  Preserve `ADDRESSED_WORKLOAD_EXEMPT_AGENT_IDS=402` and the existing-ticket
+  exclusions when rebuilding from a fresh base. Addressed routing and
+  workload suites passed.
+
+- **SAP ticket assignment (2026-11-20).** Added INC-002032 to the live
+  workload-balancer exclusion list alongside INC-002027. Verified Ibiyemi
+  Aboyewa owns INC-002032.
+
+- **Employee announcement triage preview.** Added an offline comparison for
+  welcome language in employee introductions. Both triage suites passed.
+  A read-only replay of 88 recent production email tickets changed no
+  decisions. The original announcement ticket was deleted at administrator
+  request. The preview has no effect on live intake.
+
+- **Requester-only email reopens (2026-11-19).** Deployed
+  `helpdesk:requester-reopen-fix-2026-11-19`. Threaded replies are saved, but
+  only the ticket requester can reopen by email. The reply, reopen, audit
+  and SLA restart commit together. Audited nine past non-requester reopens
+  and restored the two with no later work, retaining the audit history.
+  Email sources, ingestion, and attachment suites passed.
+
+- **My Tickets dashboard panels.** The personal queue shows open, new,
+  in-progress and critical counts above the ticket list. Personal SLA
+  statistics cover cycles started in the last 30 days on tickets currently
+  assigned to the signed-in agent. Client and SLA dashboard checks passed.
+  Deployed as `helpdesk:personal-dashboard-panels-2026-11-19`. Verified
+  public health, the active frontend bundle, and the personal stats query
+  against production data.
+
+- **Assignment protection (2026-11-19).** Deployed
+  `helpdesk:assignment-protection-2026-11-19`. The image configures
+  `REBALANCE_EXCLUDED_TICKET_NUMBERS=INC-002027` to preserve Ibiyemi's
+  ownership regardless of workload. The exclusion applies during candidate
+  selection and the ownership compare-and-set. Preserve this deployment
+  setting when rebuilding from a fresh base image. The workload suite passed.
+
+- **Completed-work email triage (2026-11-18).** The local relevance gate
+  recognizes a narrow reference to an earlier request in a completed device
+  assignment update. The informational skip still requires the approved sender,
+  confidence, attachment and audit checks, and a new action still vetoes it.
+  Both email triage suites passed. Pending deployment.
+
+- **Page loading (2026-11-16).** Enabled HTTP/2 on the production Nginx TLS
+  site. Deployed overlapping queue reads as
+  `helpdesk:faster-ticket-queues-2026-11-16`. Five paired production-data
+  samples returned identical queue results and reduced median Team Tickets
+  service time from 1,334 to 907 ms and My Tickets from 1,248 to 833 ms.
+  A simple database read took 414 ms from Ubuntu, and the dashboard service
+  median was 840 ms. The API suite and production health checks passed.
+
+- **Bulk ticket deletion.** Administrators can select tickets in Team Tickets
+  and confirm permanent deletion from the bulk toolbar. Each deletion uses the
+  existing administrator-only API and audit event. Failed tickets stay selected
+  so the administrator can retry. Deployed on Ubuntu as
+  `helpdesk:bulk-ticket-delete-2026-11-16` and verified public health and the
+  active frontend bundle.
+
+- **Intake corrections.** Administrators can mark an open email ticket as
+  not a support request. The action closes it silently and records the
+  correction. New-ticket intake can skip a matching sender, subject and body
+  when there are no non-decorative attachments. Existing threads keep their
+  normal reply handling.
+
+- **Email relevance triage.** Decorative inline images discarded by intake
+  no longer veto an informational skip. Discussion wording alone no longer
+  triggers the action check. The regression test covers a discussion with an
+  inline logo and a discussion containing an explicit support request.
+  Deployed on Ubuntu as `helpdesk:email-intake-triage-fix-2026-11-12`
+  and verified local and public liveness.
+
+- **Microsoft 365 intake screening.** Added the IT department distribution
+  list to the live intake mailbox settings after it was missing from the
+  copied-mail rule. Verified against the original MIME that the message is
+  screened when the list is only copied and that direct mail passes that rule.
+
+- **Delegated agent permissions.** Administrators manage individual grants
+  from the Agents page. The first catalog covers cross-team reassignment,
+  assignment-group changes, and read-only operational and SLA reports.
+  The API checks current grants, and changes are recorded in the audit trail.
+  Apply the Agent permissions migration before running the updated server.
+
+- **Personal ticket queue and system status.** My Tickets uses session ownership
+  for its overview, counts, and rows. The queue defaults to the earliest SLA
+  deadline and supports saved views in the browser and the existing bulk
+  actions. The shared queue is labelled Team Tickets. System Status is a staff
+  page covering the API, database, inbound mail integrations, and outbound
+  delivery. Power Automate intake activity is observed since the API started.
+
+- **Modern Bento dashboard.** The queue distribution and SLA summary lead,
+  followed by recent tickets with status filters alongside Quick Operations,
+  System Health, and My Workstation. Approaching breaches and queue breakdowns
+  follow below. The layout uses existing dashboard data and actions.
+
+- **Settings autofill fix.** The password fields now belong to a dedicated
+  form with the account username. Global search identifies itself as a search
+  input and disables autocomplete. Client checks and the production build passed.
+  Deployed on Ubuntu and verified the public Settings and global search bundles.
+
+- **Ticket conversation and intake review (2026-11-11).** Restyled the message
+  cards and reply composer in the ticket detail middle column. Client checks
+  and the production build passed. Deployed on Ubuntu and verified the public
+  frontend references the new ticket detail bundle. The assignment audit showed that the
+  greeting selected the named agent at intake and the workload balancer moved
+  the ticket afterward. A read-only review of 63 recent email tickets flagged
+  likely non-IT mail and possible thread splits for follow-up.
 
 - **Full logo in automatic emails (2026-11-11).** Deployed the supplied
   wide logo in the shared notification footer. The layout checks passed and

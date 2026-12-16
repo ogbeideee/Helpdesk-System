@@ -127,9 +127,9 @@ Routing runs immediately on ticket creation:
 category classifier  ->  matching rule (or the default group)
       -> preferred agent, if active + available + sufficiently skilled + eligible
          (supporting members blocked for high/critical priority)
-      -> else lowest open workload among primary + supporting members in the group,
-         round-robin on ties
-      -> else lowest workload ANYWHERE (cross-team fallback, respecting the
+      -> else least recently assigned among primary + supporting members in the group
+         (round-robin)
+      -> else least recently assigned eligible agent anywhere (cross-team fallback, respecting the
          supporting-member priority gate)
       -> else leave unassigned, group retained
 ```
@@ -143,9 +143,7 @@ members of the ticket's group.
 Supporting members (agents whose primary team differs from the ticket's group)
 are considered **in-group candidates** for low/moderate priority tickets, not
 cross-team fallbacks — they appear in the assignment pool alongside primary
-members of the same group. Automatic workload rebalancing likewise requires the
-recipient to be a primary or supporting member of the ticket's group; it never
-moves a ticket to an unrelated team's member.
+members of the same group.
 
 Every decision is written to the ticket's audit trail, naming the rule that won
 and the keywords it matched. Rule administration itself is audited separately in

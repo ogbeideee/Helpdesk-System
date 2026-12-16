@@ -16,7 +16,7 @@ Classifies category           configurable keyword rules
         ↓
 Determines assignment group   config/assignment.config.json
         ↓
-Assigns an available agent    assignment engine: skill ≥ required, lowest workload
+Assigns an available agent    assignment engine: skill ≥ required, oldest previous assignment
         ↓
 Agent works the request       portal: start work → notes → updates
         ↓
@@ -34,7 +34,7 @@ Resolution                    mandatory resolution note, full audit history
 | Frontend | React 18 + Vite SPA (served by the API in production) |
 | Routing  | Hash-based (hand-rolled `parseHash()` in `App.jsx`) — no react-router |
 | Auth     | JWT sessions (bcrypt-hashed passwords) |
-| Deployment | Fly.io (`fly.toml`, Docker build) |
+| Deployment | Docker Compose on Ubuntu |
 
 ## Run the complete system locally
 
@@ -59,10 +59,10 @@ npm run dev                           # UI on http://localhost:5173 (proxies /ap
 cd client && npm run build            # builds client/dist
 cd ../server && npm start             # single server serves app + API on :4000
 
-# --- deploy to Fly.io ------------------------------------------------
-fly deploy                            # builds Docker image, deploys to https://app-name.fly.dev
-fly ssh console -C "node /app/server/scripts/init-db.js"  # seed groups + admin on a fresh deploy
 ```
+
+See the [Ubuntu release runbook](docs/operations-and-recovery.md#ubuntu-releases)
+for production packaging and deployment.
 
 ## Troubleshooting
 
