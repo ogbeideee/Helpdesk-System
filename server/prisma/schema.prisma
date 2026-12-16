@@ -122,6 +122,7 @@ model Agent {
   // New sign-ins default to "agent"; "admin" is only ever granted by an
   // existing admin or the one-time initial-admin bootstrap.
   role                    String            @default("agent")
+  permissions             String[]          @default([])
   // Account enabled. An inactive account cannot sign in and receives no work.
   isActive                Boolean           @default(true)
   // Currently accepting new assignments. Distinct from isActive: an agent on
@@ -573,11 +574,32 @@ model EmailTriageDecision {
   policyCode    String?
   latencyMs     Int?
   errorCode     String?
+  intent        String?
+  inputTokens   Int?
+  outputTokens  Int?
   createdAt     DateTime @default(now())
 
   @@index([createdAt])
   @@index([action, createdAt])
   @@index([disposition, createdAt])
+}
+
+// Recoverable intake holds; message text is encrypted and admin-only.
+model EmailIntakeReview {
+  id             Int      @id @default(autoincrement())
+  messageKey     String   @unique
+  payload        String
+  state          String   @default("pending")
+  reasonCode     String
+  channel        String?
+  ticketId       Int?
+  reviewedBy     Int?
+  reviewNote     String?
+  leaseUntil     DateTime?
+  createdAt      DateTime @default(now())
+  reviewedAt     DateTime?
+
+  @@index([state, createdAt])
 }
 
 // ---------------------------------------------------------------------------

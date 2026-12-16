@@ -192,6 +192,7 @@ function createImapMailService(options = {}) {
         logger.log(`[imap] message ${identity} screened as automated mail (${result.reason || 'screened'})`);
         break;
       case 'skipped_non_ticket':
+      case 'held_for_review':
         logger.log(
           `[imap] message ${identity} skipped by relevance policy ` +
             `(${result.reason || 'policy'})`,
@@ -226,6 +227,7 @@ function createImapMailService(options = {}) {
       skipped_self: 0,
       skipped_automated: 0,
       skipped_non_ticket: 0,
+      held_for_review: 0,
       rejected: 0,
       failed: 0,
     };

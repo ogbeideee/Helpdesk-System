@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { readConfig } = require('../src/powerAutomate/config');
 const { rateLimit } = require('../src/rateLimit');
+const { recordPowerAutomateIntake } = require('../src/services/systemStatusService');
 
 function authorized(req, res, next) {
   const expected = readConfig().intakeKey;
@@ -22,6 +23,7 @@ function buildRouter(deps = {}) {
       const { email, attachments } = await require('../src/powerAutomate/mime').parseExport(req.body);
       const ingest = deps.ingest || require('../src/services/emailIngestion').ingestNormalizedEmail;
       const result = await ingest(email, { channel: 'power_automate', attachments });
+      recordPowerAutomateIntake(true);
       res.status(result.status === 'created' ? 201 : 200).json({
         status: result.status,
         duplicate: result.status === 'duplicate',
@@ -33,6 +35,7 @@ function buildRouter(deps = {}) {
       if (err instanceof EmailParseError || err instanceof IntakeValidationError) {
         return res.status(400).json({ error: 'Email is missing required message fields' });
       }
+      recordPowerAutomateIntake(false);
       next(err);
     }
   });

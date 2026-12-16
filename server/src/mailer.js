@@ -13,9 +13,11 @@ const { smtpConfig, createSmtpTransport } = require('./smtp/config');
 const { decorateMail } = require('./email/notificationLayout');
 const {
   recipientsOf,
+  toRecipient,
   newTicketBroadcastMail,
   ticketAcknowledgementMail,
   assignmentMail,
+  replyAlertMail,
   statusUpdateMail,
   agentReplyMail,
 } = require('./email/outbound');
@@ -175,6 +177,16 @@ function createMailer(options = {}) {
     return sendMailSafe(mail);
   }
 
+  async function notifyClosedTicketReopened(ticket, agent, client) {
+    if (!agent?.email) return false;
+    const mail = {
+      ...replyAlertMail(ticket, { reopened: true, fromName: ticket.requesterName }),
+      toRecipients: [toRecipient(agent.email)],
+    };
+    if (client) return delivery().enqueue(decorateMail(mail), 'ticket_reopened', client);
+    return sendMailSafe(mail);
+  }
+
   // Retired entry point retained for older integrations. Never enqueue or send
   // duplicate reply/reopen alerts, including the former DL fallback.
   async function notifyReplyReceived() { return false; }
@@ -194,12 +206,23 @@ function createMailer(options = {}) {
     },
     stopDeliveryRetries() { if (retryTimer) clearInterval(retryTimer); retryTimer = null; },
     sendMailSafe,
+    async queueDailyReminder(mail, client) {
+      return delivery().enqueue(mail, 'daily_reminder', client);
+    },
+    hasDurableDelivery: durable,
+    // Queue in the same transaction as the hold. The existing delivery worker
+    // sends/retries it after commit; never send network mail in a transaction.
+    async queueIntakeReviewAlert(review, recipient, client) {
+      const mail = require('./email/outbound').intakeReviewAlertMail(review, recipient);
+      return delivery().enqueue(decorateMail(mail), 'intake_review', client || deliveryClient);
+    },
     notifyNewTicketToDl,
     notifyRequesterAck,
     notifyAssignment,
     notifyStatusChanged,
     notifyAgentReply,
     notifyReplyReceived,
+    notifyClosedTicketReopened,
   };
 }
 

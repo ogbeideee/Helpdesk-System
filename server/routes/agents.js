@@ -7,6 +7,7 @@ const userService = require('../src/services/userService');
 const workloadService = require('../src/services/workloadService');
 const handoverService = require('../src/services/handoverService');
 const membershipService = require('../src/services/groupMembershipService');
+const agentPermissionService = require('../src/services/agentPermissionService');
 
 const router = express.Router();
 router.use(requireAdmin);
@@ -41,6 +42,7 @@ router.get('/', async (req, res) => {
     res.json({
       teams,
       roles: userService.ROLE_VALUES,
+      permissionCatalog: agentPermissionService.catalog,
       agents: agents.map((a) => ({
         ...sanitizeAgent(a),
         isActive: a.isActive,
@@ -127,6 +129,17 @@ router.post('/', async (req, res) => {
 });
 
 // PATCH /api/agents/:id
+router.put('/:id/permissions', async (req, res, next) => {
+  const agentId = Number(req.params.id);
+  if (!Number.isSafeInteger(agentId) || agentId < 1) return res.status(400).json({ error: 'Invalid agent ID.' });
+  try {
+    const { status, ...result } = await agentPermissionService.replacePermissions({
+      actor: req.agent, agentId, expected: req.body?.expected, permissions: req.body?.permissions,
+    });
+    res.status(status).json(result);
+  } catch (error) { next(error); }
+});
+
 router.patch('/:id', async (req, res) => {
   try {
     const id = Number(req.params.id);

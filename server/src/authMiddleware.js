@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('./lib/prisma');
 const sessions = require('./services/sessionService');
+const { grantedPermissions, hasPermission } = require('./services/agentPermissionService');
 
 // JWT signing secret. Production must be started with a real JWT_SECRET set in
 // the environment; we fail safely (refuse to start) rather than silently run on
@@ -33,6 +34,7 @@ function sanitizeAgent(agent) {
     name: agent.name,
     email: agent.email,
     role: agent.role,
+    permissions: grantedPermissions(agent),
     isActive: agent.isActive,
     isAvailable: agent.isAvailable,
     skillLevel: agent.skillLevel,
@@ -72,7 +74,7 @@ async function requireAuth(req, res, next) {
   if (!agent || !agent.isActive) {
     return res.status(401).json({ error: 'Account is disabled or no longer exists' });
   }
-  const staffWorkspace = /^\/api\/(tickets|dashboard|stats|weekly-reports|remote-access|workload|handovers)(\/|$)/.test(String(req.originalUrl || '').split('?')[0]);
+  const staffWorkspace = /^\/api\/(tickets|dashboard|stats|weekly-reports|remote-access|workload|handovers|system-status)(\/|$)/.test(String(req.originalUrl || '').split('?')[0]);
   if (staffWorkspace && !['agent', 'admin'].includes(agent.role)) {
     return res.status(403).json({ error: 'A staff account is required to access the helpdesk workspace' });
   }
@@ -104,4 +106,12 @@ function requireAdmin(req, res, next) {
   });
 }
 
-module.exports = { signToken, requireAuth, requireAdmin, sanitizeAgent };
+function requirePermission(key) {
+  return (req, res, next) => requireAuth(req, res, (err) => {
+    if (err) return next(err);
+    if (!hasPermission(req.agent, key)) return res.status(403).json({ error: 'This action requires an additional permission.' });
+    next();
+  });
+}
+
+module.exports = { signToken, requireAuth, requireAdmin, requirePermission, sanitizeAgent };

@@ -18,7 +18,8 @@ const QUEUE_SELECT = {
    queue. The NAME is all the client sends; what each name MEANS is decided
    here, next to the SQL that implements it, so the definition cannot drift
    into a second implementation in the browser. */
-const QUICK_VIEWS = ['mine', 'unassigned', 'needs-response', 'sla-overdue'];
+const QUICK_VIEWS = ['mine', 'unassigned', 'needs-response', 'sla-overdue', 'sla-due-soon'];
+const OPEN = Prisma.sql`t."state" IN ('NEW', 'IN_PROGRESS')`;
 
 /* One quick view as a SQL predicate.
    `viewerId` is the authenticated agent's id — "mine" is the caller's own
@@ -48,6 +49,13 @@ function quickViewClause(view, viewerId) {
         (t."responseBreached" = true AND t."firstResponseAt" IS NULL)
         OR (t."dueAt" IS NOT NULL AND t."dueAt" < now())
       )`;
+    case 'sla-due-soon':
+      return Prisma.sql`${OPEN} AND EXISTS (
+        SELECT 1 FROM "TicketSlaCycle" c WHERE c."ticketId" = t.id AND c."endedAt" IS NULL AND (
+          (c."firstResponseAt" IS NULL AND c."responseApproachAt" <= now() AND c."responseDueAt" > now())
+          OR (c."resolutionApproachAt" <= now() AND c."resolutionDueAt" > now())
+        )
+      )`;
     default:
       return Prisma.sql`TRUE`;
   }
@@ -66,8 +74,14 @@ function queueWhere(query = {}) {
   if (isValidPriority(query.priority)) clauses.push(Prisma.sql`t."priority" = ${query.priority}`);
   if (query.category) clauses.push(Prisma.sql`t."category" = ${String(query.category)}`);
   if (query.group) clauses.push(Prisma.sql`t."teamId" IN (SELECT id FROM "Team" WHERE key = ${String(query.group)})`);
-  if (query.agentId === 'unassigned') clauses.push(Prisma.sql`t."assignedAgentId" IS NULL`);
+  if (query.scope === 'personal') {
+    clauses.push(Number.isSafeInteger(query.viewerId)
+      ? Prisma.sql`t."assignedAgentId" = ${query.viewerId}`
+      : Prisma.sql`FALSE`);
+  } else if (query.agentId === 'unassigned') clauses.push(Prisma.sql`t."assignedAgentId" IS NULL`);
   else if (query.agentId && Number.isInteger(Number(query.agentId))) clauses.push(Prisma.sql`t."assignedAgentId" = ${Number(query.agentId)}`);
+  const days = Number(query.createdWithin);
+  if ([7, 30, 90].includes(days)) clauses.push(Prisma.sql`t."createdAt" >= now() - ${days} * interval '1 day'`);
   return Prisma.join(clauses, ' AND ');
 }
 
@@ -79,6 +93,9 @@ async function queue(query, client = prisma) {
   const sorts = {
     updated: Prisma.sql`t."updatedAt"`, created: Prisma.sql`t."createdAt"`,
     age: Prisma.sql`t."createdAt"`, ticket: Prisma.sql`t."ticketNumber"`,
+    sla: Prisma.sql`CASE WHEN ${OPEN} THEN LEAST(
+      CASE WHEN t."firstResponseAt" IS NULL THEN t."responseDueAt" END, t."dueAt"
+    ) END`,
     priority: Prisma.sql`CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'moderate' THEN 2 WHEN 'low' THEN 3 ELSE 9 END`,
     status: Prisma.sql`CASE t.state WHEN 'NEW' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'RESOLVED' THEN 2 WHEN 'CLOSED' THEN 3 ELSE 9 END`,
   };
@@ -86,25 +103,26 @@ async function queue(query, client = prisma) {
   const direction = query.direction === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
   const where = queueWhere(query);
   // Count separately so an emptied last page can recover to a valid page.
-  const [counts, ids] = await Promise.all([
+  async function pageRows() {
+    const ids = await client.$queryRaw(Prisma.sql`SELECT t.id FROM "Ticket" t WHERE ${where} ORDER BY ${sort} ${direction} NULLS LAST, t.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`);
+    if (!ids.length) return [];
+    const rows = await client.ticket.findMany({ where: { id: { in: ids.map(row => row.id) } }, select: QUEUE_SELECT });
+    const positions = new Map(ids.map((row, index) => [row.id, index]));
+    return rows.sort((a, b) => positions.get(a.id) - positions.get(b.id));
+  }
+  const [counts, rows, byStatus, viewCounts] = await Promise.all([
     client.$queryRaw(Prisma.sql`SELECT COUNT(*)::int AS total FROM "Ticket" t WHERE ${where}`),
-    client.$queryRaw(Prisma.sql`SELECT t.id FROM "Ticket" t WHERE ${where} ORDER BY ${sort} ${direction}, t.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
-  ]);
-  const total = counts[0].total;
-  const rows = ids.length ? await client.ticket.findMany({ where: { id: { in: ids.map(row => row.id) } }, select: QUEUE_SELECT }) : [];
-  const positions = new Map(ids.map((row, index) => [row.id, index]));
-  rows.sort((a, b) => positions.get(a.id) - positions.get(b.id));
-  const [byStatus, viewCounts] = await Promise.all([
+    pageRows(),
     statusCounts(query, client),
-    quickViewCounts(Number(query.viewerId), client),
+    quickViewCounts(query, client),
   ]);
   return {
     tickets: rows,
-    total,
+    total: counts[0].total,
     page,
     pageSize,
     // `all` is the whole table, so the header can say "12 of 240" and mean it.
-    counts: { all: viewCounts.all, byStatus, views: viewCounts.views },
+    counts: { ...viewCounts, byStatus },
   };
 }
 
@@ -140,8 +158,14 @@ async function statusCounts(query, client = prisma) {
  *
  * One query: one conditional aggregate per view.
  */
-async function quickViewCounts(viewerId, client = prisma) {
-  const [mine, unassigned, needsResponse, slaOverdue] = QUICK_VIEWS.map((view) => quickViewClause(view, viewerId));
+async function quickViewCounts({ viewerId, scope }, client = prisma) {
+  const [mine, unassigned, needsResponse, slaOverdue, slaDueSoon] = QUICK_VIEWS.map((view) => quickViewClause(view, viewerId));
+  const personal = scope === 'personal';
+  const where = queueWhere({ viewerId, scope });
+  const personalColumns = personal ? Prisma.sql`,
+      COUNT(*) FILTER (WHERE t.state = 'NEW')::int AS "newCount",
+      COUNT(*) FILTER (WHERE t.state = 'IN_PROGRESS')::int AS "inProgressCount",
+      COUNT(*) FILTER (WHERE ${slaDueSoon})::int AS "slaDueSoon"` : Prisma.empty;
   const [row] = await client.$queryRaw(Prisma.sql`
     SELECT
       COUNT(*)::int                                 AS "all",
@@ -149,9 +173,11 @@ async function quickViewCounts(viewerId, client = prisma) {
       COUNT(*) FILTER (WHERE ${unassigned})::int    AS "unassigned",
       COUNT(*) FILTER (WHERE ${needsResponse})::int AS "needsResponse",
       COUNT(*) FILTER (WHERE ${slaOverdue})::int    AS "slaOverdue"
-    FROM "Ticket" t`);
+      ${personalColumns}
+    FROM "Ticket" t WHERE ${where}`);
   return {
     all: row.all,
+    ...(personal ? { personal: { new: row.newCount, inProgress: row.inProgressCount, needsResponse: row.needsResponse, dueSoon: row.slaDueSoon } } : {}),
     views: {
       mine: row.mine,
       unassigned: row.unassigned,

@@ -733,29 +733,32 @@ function cycleLiveState(c, now) {
  *     average resolution target is the exact working-time target of those
  *     same cycles so the UI can show the average as a share of the target.
  */
-async function dashboardSlaStats({ now, client = prisma, policy = null } = {}) {
+async function dashboardSlaStats({ now, client = prisma, policy = null, cycleWhere } = {}) {
   const now2 = now ? new Date(now) : new Date();
   // The configured policy: its response target is reported as the current
   // target, and its calendar expresses each cycle's frozen due instant as
   // working time. A cycle measured under an older calendar recovers the
   // target as the current calendar expresses it — the stored instants
   // themselves are never rewritten.
-  const activePolicy = policy || (await loadSlaPolicy(client));
-  const cycles = await client.ticketSlaCycle.findMany({
-    select: {
-      ticketId: true,
-      startedAt: true,
-      endedAt: true,
-      resolvedAt: true,
-      responseDueAt: true,
-      resolutionDueAt: true,
-      responseApproachAt: true,
-      resolutionApproachAt: true,
-      firstResponseAt: true,
-      responseDurationMs: true,
-      resolutionDurationMs: true,
-    },
-  });
+  const [activePolicy, cycles] = await Promise.all([
+    policy || loadSlaPolicy(client),
+    client.ticketSlaCycle.findMany({
+      where: cycleWhere,
+      select: {
+        ticketId: true,
+        startedAt: true,
+        endedAt: true,
+        resolvedAt: true,
+        responseDueAt: true,
+        resolutionDueAt: true,
+        responseApproachAt: true,
+        resolutionApproachAt: true,
+        firstResponseAt: true,
+        responseDurationMs: true,
+        resolutionDurationMs: true,
+      },
+    }),
+  ]);
 
   let complianceTotal = 0; // completed cycles with at least one target
   let complianceMet = 0; // …with no breach on any applicable clock

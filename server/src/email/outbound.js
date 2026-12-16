@@ -353,8 +353,7 @@ function agentReplyMail({ ticket, agentName, body }) {
 }
 
 /**
- * Legacy reply-alert shape, retained for identifying older queued alerts and
- * regression fixtures. The active mailer never sends this notification.
+ * Internal reply-alert wording. The mailer uses it for closed-ticket reopens.
  */
 function replyAlertMail(ticket, context = {}) {
   const reopened = Boolean(context.reopened);
@@ -375,7 +374,31 @@ function replyAlertMail(ticket, context = {}) {
   };
 }
 
+function intakeReviewAlertMail(review, recipient) {
+  let url = '';
+  try {
+    const base = new URL(process.env.PORTAL_BASE_URL || '');
+    if (['https:', 'http:'].includes(base.protocol) && !base.username && !base.password) {
+      base.search = ''; base.hash = '/settings'; url = base.toString();
+    }
+  } catch { /* The alert remains usable without a configured portal link. */ }
+  return {
+    subject: `[Intake review #${review.id}] ${String(review.subject || 'Email needs review').replace(/[\r\n]/g, ' ').slice(0, 140)}`,
+    body: [
+      'An incoming email needs your review before it becomes a ticket.', '',
+      `Subject: ${String(review.subject || '(No subject)').replace(/[\r\n]/g, ' ').slice(0, 200)}`,
+      `Reason: ${String(review.reasonCode || 'unclear_intent').replace(/_/g, ' ')}`,
+      `Attachments retained: ${review.attachmentCount || 0}`, '',
+      'No ticket has been assigned and no requester acknowledgement has been sent.',
+      'Open Settings → Intake review to inspect the message and decide whether to create a ticket.',
+      ...(url ? ['', `Open intake review: ${url}`] : []),
+    ].join('\r\n'),
+    toRecipients: [toRecipient(recipient.email)],
+  };
+}
+
 module.exports = {
+  intakeReviewAlertMail,
   htmlEscape,
   // shared formatting
   ticketSubject,

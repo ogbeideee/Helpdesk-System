@@ -509,6 +509,16 @@ const DEFINITIONS = {
   },
 
   // ---- Email relevance triage (Groq; see emailTriageService.js) ---------
+  intakeReviewAlertAgentIds: {
+    group: 'intake', label: 'Review email alert recipients', type: 'string',
+    env: 'INTAKE_REVIEW_ALERT_AGENT_IDS', fallback: '',
+    help: 'Account IDs receiving email when a message first enters intake review. Only active staff accounts receive alerts.',
+    validate(value) {
+      const ids = String(value ?? '').split(',').map(v => v.trim()).filter(Boolean);
+      if (ids.length > 20 || ids.some(v => !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v)))) return { ok: false, error: 'Choose up to 20 valid account IDs for review alerts' };
+      return { ok: true, value: [...new Set(ids)].join(',') };
+    },
+  },
   intakeRelevanceMode: {
     group: 'intake',
     label: 'Email relevance mode',
@@ -516,7 +526,7 @@ const DEFINITIONS = {
     env: 'INTAKE_RELEVANCE_MODE',
     fallback: 'disabled',
     help:
-      'Disabled makes no model calls. Shadow records recommendations but always creates tickets. Auto-skip may suppress only messages that pass the local safety policy.',
+      'Disabled makes no model calls. Shadow records recommendations but always creates tickets. Auto-skip uses the legacy safety policy. AI review holds ambiguous messages and keeps suppressed messages recoverable.',
     validate(value) {
       const mode = String(value ?? '').trim().toLowerCase();
       if (!TRIAGE_MODES.includes(mode)) {
@@ -534,7 +544,7 @@ const DEFINITIONS = {
     env: 'INTAKE_RELEVANCE_SKIP_THRESHOLD',
     fallback: 95,
     help:
-      'A model recommendation below this percentage always creates a ticket. Start at 95 or higher; the threshold is only one part of the safety policy.',
+      'Below this percentage, AI review holds non-requests for review; legacy auto-skip creates a ticket. The threshold is only one part of the safety policy.',
   },
   intakeRelevanceRequireApprovedSender: {
     group: 'intake',

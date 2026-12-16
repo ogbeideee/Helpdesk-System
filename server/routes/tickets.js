@@ -768,6 +768,26 @@ router.post('/:id/close', async (req, res) => {
   }
 });
 
+router.post('/:id/not-support-request', async (req, res) => {
+  try {
+    if (req.agent.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator role required' });
+    }
+    const ticket = await loadTicketOr404(req.params.id, res, {});
+    if (!ticket) return;
+    const result = await require('../src/services/administrativeClosureService').closeOpenTicket(ticket, {
+      agent: req.agent,
+      note: 'Marked as not a support request',
+      nonSupportRequest: true,
+      include: ACTION_INCLUDE,
+    });
+    if (!result.ticket) return res.status(result.status).json({ error: result.error });
+    return res.json(serializeTicket(result.ticket, await slaCtx()));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/tickets/:id/assign — route to a specific agent
 router.post('/:id/assign', async (req, res) => {
   try {
@@ -962,7 +982,7 @@ router.get('/:id/assignment-candidates', async (req, res) => {
           }
         : null,
       // Admins may reach other groups; agents see their own group only.
-      canChangeGroup: assignmentPolicy.isAdmin(req.agent),
+      canChangeGroup: assignmentPolicy.checkGroupChange(ticket, req.agent).ok,
       candidates,
     });
   } catch (err) {
@@ -1297,8 +1317,7 @@ async function patchTicket(req, res) {
       notes.push(`priority changed to ${req.body.priority} (SLA target recalculated)`);
     }
     if (req.body.assignmentGroup !== undefined) {
-      // Moving a ticket between teams is an administrator action: an agent
-      // must not be able to push work onto an unrelated group.
+      // Moving a ticket between teams requires routing permission.
       const verdict = assignmentPolicy.checkGroupChange(existing, req.agent);
       if (!verdict.ok) return res.status(verdict.status).json({ errors: [verdict.error] });
 

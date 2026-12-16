@@ -36,6 +36,7 @@ async function pollOnce() {
         `duplicate=${summary.duplicate}, skipped=${summary.skipped_self}, ` +
         `automated=${summary.skipped_automated || 0}, ` +
         `non_ticket=${summary.skipped_non_ticket || 0}, ` +
+        `review=${summary.held_for_review || 0}, ` +
         `rejected=${summary.rejected}, failed=${summary.failed}`
     );
   }

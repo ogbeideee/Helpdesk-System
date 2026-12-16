@@ -117,7 +117,7 @@ function normalizeMessage(payload = {}) {
     // The quote/signature-stripped view of the body, when the source could
     // compute one (the email parser does; the portal and dev endpoints do
     // not). Only the classifier and relevance gate consume it — never stored.
-    cleanBody: String(payload.cleanBody || ""),
+    cleanBody: typeof payload.cleanBody === "string" ? payload.cleanBody : null,
     // Who the message was addressed to, as the parser reported it. Read by the
     // screening gate only (see intakeScreening.copiedInboxAddress) and never
     // stored: it is a property of the message, not of the ticket.
@@ -324,24 +324,24 @@ async function resolveAddressed(msg, client = prisma) {
     reason: "no agent addressed by name",
   };
 
-  if (!msg.cleanBody || !msg.cleanBody.trim()) {
-    return { ...none, reason: "no clean body to read a greeting from" };
-  }
-
-  // Read the greeting before touching the database. Most messages carry no
-  // salutation at all, and those should cost nothing beyond a regex.
-  const extracted = addressedRecipient.extractAddressee(msg.cleanBody);
-  if (!extracted) return none;
+  const extracted = addressedRecipient.extractAddressee(msg.cleanBody || "");
+  const to = [...new Set(msg.recipients?.to || [])];
+  const direct = !extracted && to.length === 1 ? to[0] : null;
+  if (!extracted && !direct) return none;
 
   let enabled = true;
   let aliases = "";
+  let mailboxes = [];
   try {
     const all = await settingsService.getAll(client, "intake");
     enabled = String(all.intakeAddressedRouting ?? "1").trim() !== "0";
     aliases = all.intakeAddressedAliases || "";
+    mailboxes = intakeScreening.parseAddressEntries(all.intakeMailboxAddresses ||
+      [process.env.GRAPH_SHARED_MAILBOX, process.env.IMAP_USER].filter(Boolean).join(","));
   } catch {
     // Fail open to the built-in default (on), matching how intakeScreening
     // degrades. A configuration problem must not silently stop addressing.
+    if (direct) return { ...none, reason: "mailbox settings unavailable" };
     enabled = true;
   }
   if (!enabled) return { ...none, reason: "addressing by greeting is switched off" };
@@ -371,7 +371,14 @@ async function resolveAddressed(msg, client = prisma) {
     return { ...none, reason: "agent list unavailable" };
   }
 
-  return addressedRecipient.resolveAddressee(extracted, agents, { aliases });
+  if (extracted) return addressedRecipient.resolveAddressee(extracted, agents, { aliases });
+  if (mailboxes.includes(direct) || direct === msg.requesterEmail?.trim().toLowerCase()) return none;
+  const matches = agents.filter(agent => ["agent", "admin"].includes(agent.role) &&
+    agent.email?.trim().toLowerCase() === direct);
+  if (matches.length !== 1) return none;
+  const agent = matches[0];
+  return { ...none, agentId: agent.id, matchedName: agent.name, matchType: "to_recipient",
+    reason: "single staff recipient on the To line" };
 }
 
 /**
@@ -399,7 +406,7 @@ async function defaultClassifier({ subject, body, cleanBody }) {
   // Classify the sender's own words. The full body is kept for storage and
   // threading, but quoted history and signatures are noise for classification:
   // they are exactly what used to pull tickets into the wrong category.
-  return classify(`${subject}\n${cleanBody || body}`);
+  return classify(`${subject}\n${cleanBody ?? body}`);
 }
 
 async function processEmailMessage(
@@ -415,10 +422,13 @@ async function processEmailMessage(
     hasAttachments = false,
     attachments = [],
     storage = null,
+    intakeApproval = null,
+    retainedAttachments = [],
   } = {},
 ) {
   const msg = normalizeMessage(payload);
   validate(msg);
+  const approvedIntake = require('./intakeReviewService').isApproval(intakeApproval);
 
   // Loop guard parity with the Graph pipeline: never process our own mailbox.
   const selfMailbox = (channel === 'power_automate'
@@ -472,7 +482,9 @@ async function processEmailMessage(
   // would be the wrong way round. The attachment row keeps its key and
   // metadata, and the first view re-reads and re-caches the bytes.
   const storageClient = storage || getAttachmentStorage();
-  const plan = prepareForStorage(attachments);
+  const plan = approvedIntake && retainedAttachments.length
+    ? { accepted: retainedAttachments, skipped: [], rejected: [] }
+    : prepareForStorage(attachments);
   if (plan.skipped.length) {
     // Deliberate, not silent: decorative inline images (signature logos, social
     // icons, pasted pictures) are never persisted — the ticket body is text, so
@@ -489,7 +501,7 @@ async function processEmailMessage(
         plan.rejected.map((r) => `${r.filename} (${r.reason})`).join("; "),
     );
   }
-  if (plan.accepted.length) {
+  if (plan.accepted.length && !(approvedIntake && retainedAttachments.length)) {
     try {
       await uploadAll(plan.accepted, storageClient);
     } catch (err) {
@@ -506,153 +518,97 @@ async function processEmailMessage(
   if (allowThreading) {
     const thread = await resolveThread(msg);
     if (thread) {
-      // Comment + attachment rows commit together; if the transaction fails
-      // the already-uploaded binaries are cleaned up and the error propagates
-      // (the message stays unseen, so the retry is a clean replay).
-      let comment;
-      // The reply lost the insert race to a concurrent poller that saw the same
-      // unseen message. The winner's activity is authoritative, so this call
-      // reports the replay as a duplicate instead of failing the message and
-      // leaving it unseen for a retry that would only race again. The guard sits
-      // OUTSIDE the branch so it covers the transactional and the plain insert
-      // alike — the unique message identity is the only arbiter of both.
-      let raced = null;
+      let result;
       try {
-        if (plan.accepted.length) {
-          try {
-            comment = await prisma.$transaction(async (tx) => {
-              await tx.$queryRaw`SELECT id FROM "Ticket" WHERE id = ${thread.id} FOR UPDATE`;
-              const created = await tx.comment.create({
-                data: {
-                  ticketId: thread.id,
-                  threadingMetadata: JSON.stringify(thread.threadMatch),
-                  authorName: truncate(msg.requesterName || "", 120),
-                  authorEmail: msg.requesterEmail,
-                  isRequester: true,
-                  viaEmail: true,
-                  graphMessageId: msg.messageId,
-                  internetMessageId: msg.internetMessageId,
-                  body: truncate(
-                    msg.body.trim() || "(empty message)",
-                    COMMENT_MAX,
-                  ),
-                },
-              });
-              await createRows(
-                plan.accepted,
-                {
-                  ticketId: thread.id,
-                  commentId: created.id,
-                  messageId: msg.messageId,
-                  source: channel,
-                },
-                tx,
-              );
-              await require('./emailResponseService').recordEmailResponse(thread, msg, created, tx);
-              return created;
-            });
-          } catch (err) {
-            await deleteUploaded(plan.accepted, storageClient);
-            throw err;
-          }
-        } else {
-          comment = await prisma.$transaction(async tx => {
+        result = await prisma.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM "Ticket" WHERE id = ${thread.id} FOR UPDATE`;
-          const created = await tx.comment.create({
+          const locked = await tx.ticket.findUniqueOrThrow({ where: { id: thread.id } });
+          const fromRequester = msg.requesterEmail.trim().toLowerCase() === locked.requesterEmail.trim().toLowerCase();
+          const comment = await tx.comment.create({ data: {
+            ticketId: locked.id,
+            threadingMetadata: JSON.stringify(thread.threadMatch),
+            authorName: truncate(msg.requesterName || "", 120),
+            authorEmail: msg.requesterEmail,
+            isRequester: fromRequester,
+            viaEmail: true,
+            graphMessageId: msg.messageId,
+            internetMessageId: msg.internetMessageId,
+            body: truncate(msg.body.trim() || "(empty message)", COMMENT_MAX),
+          } });
+          if (plan.accepted.length) await createRows(plan.accepted, {
+            ticketId: locked.id, commentId: comment.id, messageId: msg.messageId, source: channel,
+          }, tx);
+          await require("./emailResponseService").recordEmailResponse(locked, msg, comment, tx);
+          const reopened = fromRequester && ["RESOLVED", "CLOSED"].includes(locked.state);
+          if (!reopened) {
+            const current = await tx.ticket.update({
+              where: { id: locked.id }, data: { updatedAt: new Date() },
+              include: { assignedAgent: true, team: true },
+            });
+            return { current, reopened, comment, previousState: locked.state };
+          }
+          let current;
+          current = await tx.ticket.update({
+            where: { id: locked.id },
             data: {
-              ticketId: thread.id,
-              threadingMetadata: JSON.stringify(thread.threadMatch),
-              authorName: truncate(msg.requesterName || "", 120),
-              authorEmail: msg.requesterEmail,
-              isRequester: true,
-              viaEmail: true,
-              graphMessageId: msg.messageId,
-              internetMessageId: msg.internetMessageId,
-              body: truncate(msg.body.trim() || "(empty message)", COMMENT_MAX),
-            },
-          });
-          await require('./emailResponseService').recordEmailResponse(thread, msg, created, tx);
-          return created;
-          });
-        }
-      } catch (err) {
-        // Only a lost race is recoverable here; anything else is a real fault.
-        if (isMessageIdentityConflict(err)) raced = err;
-        else throw err;
-      }
-      if (raced) {
-        const winner = await resolveRaceWinner(identityFilter);
-        if (winner) {
-          logger.log(
-            `[intake] reply ${msg.messageId} lost an insert race and already exists (${winner.ticketNumber}) — treating as duplicate`,
-          );
-          return { status: "duplicate", ticket: winner };
-        }
-        throw raced;
-      }
-
-      let current = thread;
-      let reopened = false;
-      if (thread.state === "RESOLVED" || thread.state === "CLOSED") {
-        current = await prisma.ticket.update({
-          where: { id: thread.id },
-          data: {
-            state: "IN_PROGRESS",
-            resolvedAt: null,
-            closedAt: null,
-            resolution: null,
-            auditLogs: {
-              create: {
-                fromState: thread.state,
-                toState: "IN_PROGRESS",
-                actor: msg.requesterEmail,
-                note: "Reopened by requester reply",
+              state: "IN_PROGRESS",
+              resolvedAt: null,
+              closedAt: null,
+              resolution: null,
+              auditLogs: {
+                create: {
+                  fromState: locked.state,
+                  toState: "IN_PROGRESS",
+                  actor: msg.requesterEmail,
+                  note: "Reopened by requester reply",
+                },
               },
             },
-          },
-          include: { assignedAgent: true, team: true },
-        });
-        reopened = true;
-        // Unified trail: the requester is a string actor (an email, not an
-        // Agent row), so actorId stays null on purpose.
-        await auditService.record(prisma, {
-          action: "ticket.reopened",
-          entityType: "Ticket",
-          entityId: thread.id,
-          entityLabel: thread.ticketNumber,
-          ticketId: thread.id,
-          actor: msg.requesterEmail,
-          from: { state: thread.state },
-          to: { state: "IN_PROGRESS" },
-          description: `${thread.ticketNumber} reopened by requester reply`,
-          metadata: { via: "email", ...(channel ? { channel } : {}) },
-        });
-        // Approved policy 7: reopening preserves the previous SLA cycle and
-        // starts the next one, with fresh targets from the reopen instant.
-        current = await slaService.restartCycle(current, {
-          actor: msg.requesterEmail,
-          reason: "Reopened by requester reply",
-          include: {
-            assignedAgent: true,
-            team: true,
-            slaCycles: { orderBy: { cycleNumber: "asc" } },
-          },
-        });
-      } else {
-        // A reply IS activity on the ticket, so the ticket's own timestamp
-        // moves with it. The Comment row alone leaves the Ticket untouched, and
-        // the queue's default "Recently updated" ordering (plus the reply marker
-        // derived from this timestamp) then never shows a threaded mail — which
-        // is exactly how a freshly forwarded request reads as a dropped one.
-        current = await prisma.ticket.update({
-          where: { id: thread.id },
-          data: { updatedAt: new Date() },
-          include: { assignedAgent: true, team: true },
-        });
+            include: { assignedAgent: true, team: true },
+          });
+          // Unified trail: the requester is a string actor (an email, not an
+          // Agent row), so actorId stays null on purpose.
+          await auditService.record(tx, {
+            action: "ticket.reopened",
+            entityType: "Ticket",
+            entityId: locked.id,
+            entityLabel: locked.ticketNumber,
+            ticketId: locked.id,
+            actor: msg.requesterEmail,
+            from: { state: locked.state },
+            to: { state: "IN_PROGRESS" },
+            description: `${locked.ticketNumber} reopened by requester reply`,
+            metadata: { via: "email", ...(channel ? { channel } : {}) },
+          });
+          // Approved policy 7: reopening preserves the previous SLA cycle and
+          // starts the next one, with fresh targets from the reopen instant.
+          current = await slaService.restartCycle(current, {
+            client: tx,
+            actor: msg.requesterEmail,
+            reason: "Reopened by requester reply",
+            include: {
+              assignedAgent: true,
+              team: true,
+              slaCycles: { orderBy: { cycleNumber: "asc" } },
+            },
+          });
+          if (locked.state === "CLOSED" && mailer.hasDurableDelivery) {
+            await mailer.notifyClosedTicketReopened(current, current.assignedAgent, tx);
+          }
+          return { current, reopened, comment, previousState: locked.state };
+        }, { timeout: 20000 });
+      } catch (err) {
+        if (plan.accepted.length) await deleteUploaded(plan.accepted, storageClient);
+        if (!isMessageIdentityConflict(err)) throw err;
+        const winner = await resolveRaceWinner(identityFilter);
+        if (!winner) throw err;
+        return { status: "duplicate", ticket: winner };
       }
+      const { current, reopened, comment } = result;
 
-      // The conversation/unread state is the in-app signal. Agents already
-      // receive the source email; do not send a second reply/reopen alert.
+      if (reopened && result.previousState === "CLOSED" && !mailer.hasDurableDelivery) {
+        await mailer.notifyClosedTicketReopened?.(current, current.assignedAgent);
+      }
 
       logger.log(
         `[intake] ${reopened ? "reopened" : "reply appended to"} ${current.ticketNumber}`,
@@ -662,10 +618,26 @@ async function processEmailMessage(
         ticket: current,
         comment,
         assignment: null,
+        intentContext: {
+          thread: { state: result.previousState }, fromRequester: comment.isRequester,
+          hasAttachments: attachments?.length ? Boolean(plan.accepted.length || plan.rejected.length) : Boolean(msg.hasAttachments || hasAttachments),
+        },
       };
     }
   }
   // when allowThreading is false, fall through to brand-new ticket creation
+
+  if (!approvedIntake) {
+    try {
+      const priorHold = await prisma.emailIntakeReview.findUnique({ where: { messageKey: msg.internetMessageId || msg.messageId } });
+      if (priorHold && priorHold.state !== 'approved') {
+        await deleteUploaded(plan.accepted, storageClient);
+        return { status: ['pending', 'processing'].includes(priorHold.state) ? 'held_for_review' : 'skipped_non_ticket', ticket: null, reason: priorHold.reasonCode };
+      }
+    } catch {
+      logger.warn('[intake] review lookup unavailable — continuing intake');
+    }
+  }
 
   // Automated-mail screening. Deliberately AFTER thread resolution: an
   // automated reply that references an existing ticket still attaches as a
@@ -673,7 +645,8 @@ async function processEmailMessage(
   // security alerts, quarantine digests, bounces and noreply notifications
   // out of the queue (and stops the ack-to-noreply bounce loop at the root).
   // Definitive outcome, handled exactly like skipped_self by both channels.
-  const screening = await intakeScreening.screenMessage(msg, { client: prisma });
+  const staffDecision = approvedIntake ? null : await require('./staffIntakePolicy').assess(msg, { client: prisma, channel });
+  const screening = approvedIntake || staffDecision ? null : await intakeScreening.screenMessage(msg, { client: prisma });
   if (screening) {
     // Attachment binaries were uploaded before thread resolution; remove
     // them best-effort so a screened message never orphans objects.
@@ -684,39 +657,82 @@ async function processEmailMessage(
     return { status: "skipped_automated", ticket: null, reason: screening.reason };
   }
 
+  // Keep real files eligible for intake, including files rejected by storage.
+  const hasNonDecorativeAttachments = Array.isArray(attachments) && attachments.length > 0
+    ? plan.accepted.length > 0 || plan.rejected.length > 0
+    : msg.hasAttachments || hasAttachments;
+  let aiInterpretsIntent = false;
+  if (!approvedIntake) {
+    try { aiInterpretsIntent = ['ai_review', 'shadow'].includes((await emailTriageService.getSettings(prisma)).mode); }
+    catch { /* Preserve deterministic behavior when settings are unavailable. */ }
+  }
+  const intentReason = approvedIntake || staffDecision || aiInterpretsIntent ? null : require('./newTicketIntent').nonTicketReason(msg, {
+    hasAttachments: hasNonDecorativeAttachments,
+  });
+  if (intentReason) {
+    try {
+      await require('./intakeReviewService').hold(msg, { channel, reasonCode: intentReason, action: 'skipped_non_ticket' });
+      await deleteUploaded(plan.accepted, storageClient);
+      logger.log(`[intake] skipped non-ticket message ${msg.messageId} (${intentReason})`);
+      return { status: 'skipped_non_ticket', ticket: null, reason: intentReason };
+    } catch {
+      logger.warn('[intake] recoverable intake record unavailable — continuing intake');
+    }
+  }
+  if (!approvedIntake && !staffDecision && channel && !hasNonDecorativeAttachments) {
+    try {
+      if (await require('./emailIntentPreview').isSignatureOnlyStaffMail(msg, { client: prisma, hasAttachments: false })) {
+        await require('./intakeReviewService').hold(msg, { channel, reasonCode: 'signature_only_staff_mail', action: 'skipped_non_ticket' });
+        return { status: 'skipped_non_ticket', ticket: null, reason: 'signature_only_staff_mail' };
+      }
+      if (await require('./intakeFeedback').matches(msg, prisma)) {
+        await require('./intakeReviewService').hold(msg, { channel, reasonCode: 'administrator_feedback', action: 'skipped_non_ticket' });
+        return { status: 'skipped_non_ticket', ticket: null, reason: 'Matches administrator intake feedback' };
+      }
+    } catch {
+      logger.warn('[intake] local non-ticket check unavailable — continuing intake');
+    }
+  }
+
   // Groq relevance triage is deliberately after deterministic screening and
   // thread resolution. It can only choose whether a NEW-ticket candidate is
   // safe to suppress; category, priority, routing and assignment remain the
   // existing deterministic pipeline below.
   let triageResult;
   try {
-    triageResult = await triageService.screenMessage(msg, {
+    triageResult = approvedIntake ? { action: 'ticket_candidate' } : staffDecision || await triageService.screenMessage(msg, {
       client: prisma,
       logger,
       channel,
-      hasAttachments:
-        msg.hasAttachments ||
-        hasAttachments ||
-        (Array.isArray(attachments) && attachments.length > 0),
+      hasAttachments: hasNonDecorativeAttachments,
     });
   } catch {
     // The service is designed to fail open, but intake keeps its own guard so
     // an unexpected programming/database failure can never drop a message.
     triageResult = { action: "ticket_candidate", errorCode: "triage_exception" };
   }
-  if (triageResult && triageResult.action === "skipped_non_ticket") {
-    // Attachments are uploaded before the current screening seam; remove them
-    // best-effort so a triage skip never leaves orphaned binaries.
-    await deleteUploaded(plan.accepted, storageClient);
-    logger.log(
-      `[intake] skipped non-ticket message ${msg.messageId} ` +
-        `(reason=${triageResult.reasonCode || "policy"})`,
-    );
-    return {
-      status: "skipped_non_ticket",
-      ticket: null,
-      reason: triageResult.reasonCode || "policy",
-    };
+  if (triageResult && ['skipped_non_ticket', 'review_required'].includes(triageResult.action)) {
+    let held = false;
+    try {
+      await require('./intakeReviewService').hold(msg, { channel,
+        reasonCode: triageResult.policyCode === 'attachment_requires_review' ? triageResult.policyCode : triageResult.reasonCode || triageResult.policyCode || 'unclear_intent', action: triageResult.action,
+        attachments: plan.accepted, rejectedAttachments: plan.rejected, hasAttachments: hasNonDecorativeAttachments });
+      held = true;
+    } catch {
+      logger.warn('[intake] review persistence unavailable — continuing intake');
+    }
+    if (held) {
+      // Retain cached bytes and encrypted metadata for review and later release.
+      logger.log(
+        `[intake] ${triageResult.action} message ${msg.messageId} ` +
+          `(reason=${triageResult.reasonCode || "policy"})`,
+      );
+      return {
+        status: triageResult.action === 'review_required' ? 'held_for_review' : 'skipped_non_ticket',
+        ticket: null,
+        reason: triageResult.reasonCode || "policy",
+      };
+    }
   }
 
   // Admin-configurable parsing rules run first. They influence ONLY the
@@ -780,13 +796,21 @@ async function processEmailMessage(
   // quoted history or a signature cannot decide routing. The subject is passed
   // explicitly: a keyword the sender wrote in the subject outranks body-only
   // matches (see routingService's precedence).
-  const routingText = `${msg.subject}\n${msg.cleanBody || msg.body}`;
+  const routingText = `${msg.subject}\n${msg.cleanBody ?? msg.body}`;
 
   // An agent named in the greeting is offered the ticket ahead of the rule's
   // preferred agent, but still through the engine's own eligibility gate. Pure
   // read of the sender's own words; it never chooses the group, the category
   // or the priority.
-  const addressed = await resolveAddressed(msg, prisma);
+  let addressed = await resolveAddressed(msg, prisma);
+  const provisioning = /\b(?:email(?: (?:account|address))?|mailbox) (?:creation|provisioning|setup)\b|\b(?:creat(?:e|ing)|provision(?:ing)?|set(?:ting)? up) (?:[\w-]+ ){0,5}(?:email (?:accounts?|addresses?)|e?mailboxes?|e?mailbox|emails?)\b|\bnew (?:email (?:accounts?|addresses?)|mailboxes|mailbox)\b/i;
+  const routingConfig = provisioning.test(msg.subject) || provisioning.test(msg.cleanBody || "")
+    ? await prisma.setting.findUnique({ where: { key: "emailProvisioningAssignment" } })
+    : null;
+  const provisioningAssignment = routingConfig ? JSON.parse(routingConfig.value) : null;
+  if (provisioningAssignment && addressed.agentId !== provisioningAssignment.addressedAgentId) {
+    addressed = { agentId: null };
+  }
   if (addressed.agentId) {
     logger.log(`[intake] ${addressed.reason}`);
   }
@@ -797,6 +821,7 @@ async function processEmailMessage(
       priority,
       subject: msg.subject,
       text: routingText,
+      restrictedAgentIds: provisioningAssignment?.agentIds ?? null,
       ...(forceTeamId ? { forceTeamId } : {}),
       ...(addressed.agentId
         ? { addressed: { agentId: addressed.agentId, matchedName: addressed.matchedName } }
@@ -871,6 +896,9 @@ async function processEmailMessage(
               group: assignment.groupName ?? null,
               assignedAgent: assignment.agent ? assignment.agent.name : null,
               rule: assignment.ruleName ?? null,
+              ...(assignment.addressedWorkloadExemptAgentId
+                ? { addressedWorkloadExemptAgentId: String(assignment.addressedWorkloadExemptAgentId) }
+                : {}),
               // Which ingestion channel delivered the message (graph | imap) —
               // diagnostics only; Ticket.source stays 'email' for every channel.
               ...(channel ? { channel } : {}),
@@ -888,7 +916,9 @@ async function processEmailMessage(
               // greeting is a fact about the message, so it belongs in the
               // trail — the agent's identity is already on the ticket.
               ...(assignment.addressedAgentUsed
-                ? { addressedByName: assignment.addressedName }
+                ? addressed.matchType === "to_recipient"
+                  ? { addressedByEmailRecipient: assignment.addressedName }
+                  : { addressedByName: assignment.addressedName }
                 : {}),
               // Decorative inline images (signature logos and the like) are
               // deliberately not stored; the count is part of the trail.
@@ -954,7 +984,7 @@ async function processEmailMessage(
       `agent=${assignment.agent ? assignment.agent.email : "awaiting assignment"})`,
   );
 
-  return { status: "created", ticket, assignment };
+  return { status: "created", ticket, assignment, staffPolicy: staffDecision?.policyCode || null, intentContext: { hasAttachments: hasNonDecorativeAttachments } };
 }
 
 // The existing audit trail records intake outcomes without retaining subject,
@@ -980,6 +1010,19 @@ async function intakeEmailMessage(payload, options = {}) {
   const result = await processEmailMessage(payload, options);
   if (result.status !== 'duplicate') {
     try {
+      const message = normalizeMessage(payload);
+      let intentPreview = null;
+      if (options.channel && ['created', 'skipped_non_ticket', 'comment_added', 'reopened'].includes(result.status)) {
+        try {
+          intentPreview = await require('./emailIntentPreview').previewEmailIntent(message, {
+            hasAttachments: message.hasAttachments || options.hasAttachments || Boolean(options.attachments?.length),
+            ...result.intentContext,
+            client: prisma,
+          });
+        } catch {
+          intentPreview = { action: 'review', reason: 'preview_unavailable' };
+        }
+      }
       await auditService.record(prisma, {
         action: `intake.${result.status}`, entityType: 'EmailIntake',
         ticketId: result.ticket?.id || null,
@@ -988,7 +1031,9 @@ async function intakeEmailMessage(payload, options = {}) {
         metadata: {
           channel: options.channel || 'unknown', outcome: result.status,
           ...ledgerIdentity(payload),
+          ...(intentPreview ? { intentPreview } : {}),
           reason: result.reason || result.assignment?.reason || null,
+          staffPolicy: result.staffPolicy || null,
           greeting: result.assignment?.addressedDecision || null,
           group: result.assignment?.groupName || null,
           agent: result.assignment?.agent?.name || null,

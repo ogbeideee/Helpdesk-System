@@ -22,6 +22,7 @@
 const prisma = require('../lib/prisma');
 const { OPEN_STATES } = require('../states');
 const { STAFF_ROLES } = require('./userService');
+const { hasPermission } = require('./agentPermissionService');
 
 /**
  * Workload = tickets that still need work.
@@ -74,13 +75,13 @@ function skillLabel(level) {
  * unavailable ones, which they alone may select.
  */
 async function listCandidates(ticket, actor, client = prisma) {
-  const admin = isAdmin(actor);
+  const canReassignAcrossTeams = hasPermission(actor, 'tickets.reassign');
 
-  // Build the agent set for this context. An admin sees every staff member.
+  // Build the agent set for this context. Cross-team operators see all staff.
   // An agent sees primary members of their group PLUS supporting members
   // (agents with a TeamMembership in the group but a different primary team).
   let agents;
-  if (admin) {
+  if (canReassignAcrossTeams) {
     agents = await client.agent.findMany({
       where: { role: { in: STAFF_ROLES } },
       include: { team: true },
@@ -185,7 +186,7 @@ function checkTarget(ticket, actor, target, opts = {}) {
     };
   }
 
-  if (admin) return { ok: true };
+  if (hasPermission(actor, 'tickets.reassign')) return { ok: true };
 
   // --- agent-only rules ------------------------------------------------
   if (!actor) {
@@ -224,11 +225,10 @@ function checkTarget(ticket, actor, target, opts = {}) {
 
 /**
  * May `actor` change this ticket's assignment group?
- * Admin-only: an agent moving tickets between unrelated teams is exactly the
- * behaviour requirement 4 forbids.
+ * Moving tickets between groups requires explicit routing authority.
  */
 function checkGroupChange(ticket, actor) {
-  if (!isAdmin(actor)) {
+  if (!hasPermission(actor, 'tickets.route')) {
     return {
       ok: false,
       status: 403,

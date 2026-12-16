@@ -38,7 +38,7 @@ async function deliver(row, send, client = prisma, now = new Date()) {
   const current = await client.notification.findUnique({ where: { id: row.id } });
   try {
     const payload = decrypt(current.emailPayload);
-    const retiredReply = /^\[[^\]\r\n]+\] (New reply|Reopened): /.test(String(payload.subject || '')) &&
+    const retiredReply = current.emailKind !== 'ticket_reopened' && /^\[[^\]\r\n]+\] (New reply|Reopened): /.test(String(payload.subject || '')) &&
       (String(payload.body || '').startsWith('The requester added a reply to this ticket.') ||
        String(payload.body || '').startsWith('The requester replied on a resolved/closed ticket'));
     if (retiredReply) {

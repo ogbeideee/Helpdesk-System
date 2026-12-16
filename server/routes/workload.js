@@ -338,27 +338,4 @@ router.post('/notifications/read', async (req, res) => {
   }
 });
 
-/* ---- rebalancing (admin) -------------------------------------------- */
-
-// POST /api/workload/rebalance — run one bounded balancing cycle now
-router.post('/rebalance', async (req, res) => {
-  try {
-    if (!isAdmin(req.agent)) {
-      return res.status(403).json({ error: 'Administrator role required' });
-    }
-    const dryRun = req.body && req.body.dryRun === true;
-    if (dryRun) {
-      const preview = await workloadService.rebalanceOnce({ actor: req.agent, client: prisma, dryRun: true });
-      return res.json({ dryRun: true, next: preview });
-    }
-    const maxMoves = Number.isInteger(req.body && req.body.maxMoves)
-      ? Math.min(req.body.maxMoves, workloadService.MAX_MOVES_PER_CYCLE)
-      : undefined;
-    const result = await workloadService.rebalanceCycle({ actor: req.agent, maxMoves });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 module.exports = router;

@@ -45,7 +45,7 @@ function toIntakePayload(email) {
     // The sender's own words without quoted history or signature — the
     // classifier/triage input, not a stored field. Null when the source could
     // not compute one.
-    cleanBody: email.cleanBody || null,
+    cleanBody: email.cleanBody ?? null,
     // Who the message was actually addressed to. Never stored: the screening
     // gate reads it to tell "addressed to the helpdesk" from "copied to it",
     // and a header this module cannot see simply leaves the rule inert.

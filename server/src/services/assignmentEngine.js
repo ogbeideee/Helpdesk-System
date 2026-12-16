@@ -18,10 +18,10 @@
 //      across groups is permitted only for the low/moderate tier.
 //   4. Preferred agent is used when they are active, available, in the chosen
 //      group, sufficiently skilled and under the workload cap.
-//   5. Otherwise the best agent in that group: lowest open workload, ties
-//      broken least-recently-assigned (round-robin).
+//   5. Otherwise the best agent in that group: least recently assigned
+//      among eligible agents (round-robin).
 //   6. If nobody in the group qualifies, fall back across teams to the
-//      qualified agent with the lowest workload anywhere.
+//      least recently assigned qualified agent.
 //      The assignment GROUP is deliberately left unchanged by this step — the
 //      ticket still belongs to its group, it is merely being worked by
 //      somebody from another team.
@@ -145,10 +145,8 @@ const WORKLOAD_COUNT = {
   _count: { select: { assignedTickets: { where: { state: { in: OPEN } } } } },
 };
 
-/** Lowest workload first; ties go to the least recently assigned. */
-function byWorkloadThenRoundRobin(a, b) {
-  const byWorkload = a._count.assignedTickets - b._count.assignedTickets;
-  if (byWorkload !== 0) return byWorkload;
+/** Oldest assignment first, with stable ordering for equal timestamps. */
+function byLastAssigned(a, b) {
   const aTime = a.lastAssignedAt ? new Date(a.lastAssignedAt).getTime() : 0;
   const bTime = b.lastAssignedAt ? new Date(b.lastAssignedAt).getTime() : 0;
   if (aTime !== bTime) return aTime - bTime;
@@ -215,7 +213,7 @@ async function decide({ category, priority, text, subject, forceTeamId }, client
  *     candidatesConsidered, crossTeam, reason, awaitingAssignment }
  */
 async function assign(
-  { category, priority, text, subject, forceTeamId, excludeAgentIds = [], addressed = null },
+  { category, priority, text, subject, forceTeamId, excludeAgentIds = [], addressed = null, restrictedAgentIds = null },
   client = prisma,
   logger = console
 ) {
@@ -255,7 +253,7 @@ async function assign(
   /* ---- 1. agent addressed by the message's greeting ------------------ */
   // The sender wrote "Dear Dare," — that is a direct request for one person,
   // and it outranks both the routing rule's preferred agent and the
-  // lowest-workload search below.
+  // round-robin search below.
   //
   // It does NOT outrank eligibility. The same gate the preferred agent passes
   // applies here: active, available, a staff role, and under the workload cap.
@@ -270,8 +268,9 @@ async function assign(
   // strength of a greeting.
   base.addressedDecision = addressed ? { agent: addressed.agentName || null, match: addressed.tier || null, used: false, reason: addressed.reason || null } : null;
   if (addressed && Number.isInteger(addressed.agentId)) {
+    const workloadExempt = require('./addressedWorkloadPolicy').isAddressedWorkloadExempt(addressed.agentId);
     const named = await client.agent.findFirst({
-      where: { id: addressed.agentId, ...eligibilityBase },
+      where: { ...eligibilityBase, AND: { id: addressed.agentId } },
       include: WORKLOAD_COUNT,
     });
 
@@ -280,7 +279,7 @@ async function assign(
       crossGroupBlocked = true;
     }
 
-    if (named && !crossGroupBlocked && named._count.assignedTickets < cap) {
+    if (named && !crossGroupBlocked && (workloadExempt || named._count.assignedTickets < cap)) {
       await client.agent.update({ where: { id: named.id }, data: { lastAssignedAt: new Date() } });
       const crossGroup = Boolean(team) && named.teamId !== team.id;
       return {
@@ -290,6 +289,7 @@ async function assign(
         crossTeam: crossGroup,
         preferredAgentUsed: false,
         addressedAgentUsed: true,
+        addressedWorkloadExemptAgentId: workloadExempt ? named.id : null,
         addressedDecision: { ...base.addressedDecision, used: true, reason: 'Greeting preference accepted' },
         addressedName: addressed.matchedName || named.name,
         reason:
@@ -331,6 +331,22 @@ async function assign(
       `[assignment] addressed agent "${addressed.matchedName || addressed.agentId}" not used — ${why}; ` +
         'falling back to normal routing',
     );
+  }
+
+  if (restrictedAgentIds) {
+    const candidates = await client.agent.findMany({
+      where: { ...eligibilityBase, AND: { id: { in: restrictedAgentIds } },
+        ...(!isSupportingTier(priority, config) && team ? { teamId: team.id } : {}) },
+      include: WORKLOAD_COUNT,
+    });
+    const agent = candidates.filter(candidate => candidate._count.assignedTickets < cap).sort(byLastAssigned)[0] || null;
+    if (agent) await client.agent.update({ where: { id: agent.id }, data: { lastAssignedAt: new Date() } });
+    return {
+      ...base, agent, candidatesConsidered: candidates.length,
+      crossTeam: Boolean(agent && team && agent.teamId !== team.id),
+      preferredAgentUsed: false, awaitingAssignment: !agent,
+      reason: agent ? "selected by email provisioning rotation" : "no eligible email provisioning agent",
+    };
   }
 
   /* ---- 2. preferred agent named by the rule ------------------------ */
@@ -404,7 +420,7 @@ async function assign(
   const groupEligible = inGroup.filter((a) => a._count.assignedTickets < cap);
 
   if (groupEligible.length) {
-    groupEligible.sort(byWorkloadThenRoundRobin);
+    groupEligible.sort(byLastAssigned);
     const chosen = groupEligible[0];
     await client.agent.update({ where: { id: chosen.id }, data: { lastAssignedAt: new Date() } });
     const isSupporting = chosen.teamId !== team.id;
@@ -416,14 +432,14 @@ async function assign(
       preferredAgentUsed: false,
       supportingMember: isSupporting || undefined,
       reason: isSupporting
-        ? `selected by lowest workload (${chosen._count.assignedTickets} open), supporting member for ${groupName || groupKey}`
-        : `selected by lowest workload (${chosen._count.assignedTickets} open), skill >= ${minSkillLevel}`,
+        ? `selected by round-robin, supporting member for ${groupName || groupKey}`
+        : `selected by round-robin, skill >= ${minSkillLevel}`,
       awaitingAssignment: false,
     };
   }
 
   /* ---- 3. cross-team fallback -------------------------------------- */
-  // Nobody in the group can take it. Find the lowest-workload qualified
+  // Nobody in the group can take it. Find the least recently assigned qualified
   // agent anywhere. The ticket KEEPS its assignment group. For high/critical
   // tickets, the cross-team fallback ALSO respects the supporting tier gate:
   // any agent whose primary team is not the ticket's group is a supporting
@@ -439,7 +455,7 @@ async function assign(
   const globalEligible = anywhere.filter((a) => a._count.assignedTickets < cap);
 
   if (globalEligible.length) {
-    globalEligible.sort(byWorkloadThenRoundRobin);
+    globalEligible.sort(byLastAssigned);
     const chosen = globalEligible[0];
     await client.agent.update({ where: { id: chosen.id }, data: { lastAssignedAt: new Date() } });
     logger.log(
@@ -454,7 +470,7 @@ async function assign(
       preferredAgentUsed: false,
       reason:
         `no available agent in ${groupName || groupKey}; ` +
-        `assigned across teams by lowest workload (${chosen._count.assignedTickets} open)`,
+        'assigned across teams by round-robin',
       awaitingAssignment: false,
     };
   }

@@ -1,6 +1,6 @@
-// Operational reports — administrator-only, read-only.
+// Operational reports — read-only.
 //
-// Mounted behind requireAdmin (see server.js), exactly like the SLA and audit
+// Mounted behind the report permission (see server.js). The audit
 // routers. The aggregate itself lives in src/reports.js; this router only
 // validates the optional date range and shapes the call. SLA performance is
 // delegated inside the service to the existing SLA reporting service — this

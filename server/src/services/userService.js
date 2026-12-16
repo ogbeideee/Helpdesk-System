@@ -158,6 +158,13 @@ async function applyUserUpdate(target, actor, changes, client = prisma) {
 
   if (changes.role !== undefined && changes.role !== target.role) {
     data.role = changes.role;
+    data.permissions = { set: [] };
+    for (const key of target.permissions || []) {
+      events.push({
+        action: 'permission_revoked', field: key, fromValue: 'true', toValue: 'false',
+        note: `Revoked ${key} because the account role changed`,
+      });
+    }
     events.push({
       action: AUDIT_ACTIONS.ROLE_CHANGED,
       field: 'role',

@@ -14,6 +14,7 @@ const router = express.Router();
 router.use(requireAdmin);
 
 const TRIAGE_SETTING_KEYS = new Set([
+  'intakeReviewAlertAgentIds',
   'intakeRelevanceMode',
   'intakeRelevanceSkipThreshold',
   'intakeRelevanceRequireApprovedSender',
@@ -87,6 +88,40 @@ router.post('/test', async (req, res) => {
     res.status(200).json(result);
   } catch {
     res.status(503).json({ ok: false, errorCode: 'provider_error' });
+  }
+});
+
+router.get('/reviews', async (req, res) => {
+  try {
+    res.json(await require('../src/services/intakeReviewService').list(req.agent, req.query.state || 'pending'));
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Unable to load intake review' });
+  }
+});
+router.get('/review-labels', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store').json(await require('../src/services/intakeReviewService').labels(req.agent));
+  } catch {
+    res.status(500).json({ error: 'Unable to export reviewed examples' });
+  }
+});
+router.post('/reviews/:id/resolve', async (req, res) => {
+  try {
+    res.json(await require('../src/services/intakeReviewService').resolve(Number(req.params.id), req.body.choice, req.body.note, req.agent));
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Unable to resolve intake item; it remains recoverable' });
+  }
+});
+router.get('/reviews/:id/attachments/:index', async (req, res) => {
+  try {
+    const file = await require('../src/services/intakeReviewService').readAttachment(Number(req.params.id), Number(req.params.index), req.agent);
+    res.set('Content-Type', 'application/octet-stream');
+    res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'private, no-store');
+    res.send(file.content);
+  } catch (error) {
+    res.status(error.status || (error.code === 'NOT_FOUND' ? 404 : 500)).json({ error: 'Unable to retrieve review attachment' });
   }
 });
 

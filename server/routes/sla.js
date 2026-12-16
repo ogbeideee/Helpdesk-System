@@ -1,7 +1,7 @@
 // SLA settings — administrator-only configuration of the SLA engine.
 //
-// Mounted behind requireAdmin (see server.js): reading and writing alike
-// require the administrator role. The targets, working days, daily hours and
+// Configuration reads and writes require the administrator role.
+// The targets, working days, daily hours and
 // timezone live in the Setting table through the shared settingsService
 // (group 'sla'); public holidays are data rows in the SlaHoliday table, which
 // the schema calls out as the supported way to maintain the calendar without
@@ -15,6 +15,7 @@ const prisma = require('../src/lib/prisma');
 const settingsService = require('../src/services/settingsService');
 const auditService = require('../src/services/auditService');
 const { slaReport } = require('../src/slaReport');
+const { requireAdmin, requirePermission } = require('../src/authMiddleware');
 
 const router = express.Router();
 
@@ -50,11 +51,11 @@ function parseHolidayDate(value) {
 }
 
 // GET /api/sla/report?from=ISO&to=ISO — read-only SLA reporting aggregate.
-// The router is mounted behind requireAdmin (see server.js), so only
-// administrators can read reports. Optional `from`/`to` bound the completed
+// Administrators and agents with report access can read this endpoint.
+// Optional `from`/`to` bound the completed
 // metrics by cycle end and the volume series by cycle start; live/open
 // counts are the current state and ignore the range by design.
-router.get('/report', async (req, res) => {
+router.get('/report', requirePermission('reports.view'), async (req, res) => {
   try {
     const parseBound = (name) => {
       const raw = req.query[name];
@@ -77,6 +78,8 @@ router.get('/report', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+router.use(requireAdmin);
 
 // GET /api/sla/settings — effective settings, field metadata and holidays
 router.get('/settings', async (req, res) => {

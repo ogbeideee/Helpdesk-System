@@ -66,11 +66,11 @@ app.use('/api/handovers', require('./routes/handovers'));
 // end/cancel bookkeeping tied to a ticket; no remote-control transport).
 app.use('/api/remote-access', require('./src/authMiddleware').requireAuth, require('./routes/remoteAccess'));
 // SLA settings — administrator-only, reading and writing alike.
-app.use('/api/sla', require('./src/authMiddleware').requireAdmin, require('./routes/sla'));
+app.use('/api/sla', require('./routes/sla'));
 // Unified audit trail — administrator-only, read-only.
 app.use('/api/audit', require('./src/authMiddleware').requireAdmin, require('./routes/audit'));
 // Operational reports — administrator-only, read-only.
-app.use('/api/reports', require('./src/authMiddleware').requireAdmin, require('./routes/reports'));
+app.use('/api/reports', require('./src/authMiddleware').requirePermission('reports.view'), require('./routes/reports'));
 // Email parsing rules — administrator-only configuration of the keyword rules
 // the parser evaluates on inbound mail.
 app.use('/api/email-rules', require('./src/authMiddleware').requireAdmin, require('./routes/emailRules'));
@@ -149,6 +149,14 @@ app.get('/api/assignment-pools', require('./src/authMiddleware').requireAuth, as
 // no access token, no client secret, no subscription clientState, and no IMAP
 // username or password.
 app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/system-status', require('./src/authMiddleware').requireAuth, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await require('./src/services/systemStatusService').snapshot());
+  } catch (error) {
+    next(error);
+  }
+});
 app.get('/api/admin/diagnostics', require('./src/authMiddleware').requireAdmin, async (req, res) => {
   const { graphConfig } = require('./src/graph/config');
   const { imapConfig } = require('./src/imap/config');
@@ -297,7 +305,7 @@ app.use(require('./src/errorHandler').errorHandler(console));
 // ---------------------------------------------------------------------------
 // Background jobs — these ALL rely on a long-lived process and are started
 // ONLY in standalone mode (see below). Single-instance by design: polling,
-// rebalancing and the sweepers guard against overlapping runs within a
+// the sweepers guard against overlapping runs within a
 // process but there is no cross-process leader election, so run exactly one
 // machine (fly.toml: min_machines_running = 1). A second poller is NOT merely
 // wasteful: two of them can list the same unseen message, both pass intake's
@@ -305,7 +313,6 @@ app.use(require('./src/errorHandler').errorHandler(console));
 // identity. That loser is now reported as a duplicate rather than an error
 // (ticketIntake.isMessageIdentityConflict), so it stays correct — but it still
 // doubles the IMAP and Graph API traffic, and it is not the design.
-//   - workload rebalancer      (server/src/services/workloadService)
 //   - handover expiry sweeper  (server/src/services/handoverService)
 //   - SLA sweeper             (server/src/slaSweeper)
 //   - resolution auto-close sweeper (server/src/resolutionSweeper)
@@ -373,7 +380,6 @@ function startBackgroundJobs() {
   // Background workload balancing. Bounded per cycle and guarded against
   // overlapping runs; every move is concurrency-safe. No-op with
   // REBALANCE_INTERVAL_MS=0.
-  require('./src/services/workloadService').startRebalancer({ logger: console });
 
   // Handover expiry. Bounded and guarded against overlapping sweeps; a paused
   // (recipient unavailable) request is skipped by construction. No-op with
@@ -397,6 +403,7 @@ function startBackgroundJobs() {
 
   // Scheduled weekly/monthly reports. No-op with REPORT_SCHEDULER_INTERVAL_MS=0.
   require('./src/reportScheduler').startReportScheduler({ logger: console });
+  require('./src/services/dailyReminderService').startDailyReminders({ logger: console });
 
   // Ingestion watchdog: the one failure that must not be silent is email
   // stopping becoming tickets. Watches the pollers' own operational snapshots
@@ -436,12 +443,12 @@ if (isStandalone) {
     console.log(`\n${signal} received — shutting down`);
     require('./src/graph/poller').stopPolling();
     require('./src/imap/poller').stopImapPoller();
-    require('./src/services/workloadService').stopRebalancer();
     require('./src/services/handoverService').stopExpirySweeper();
     require('./src/slaSweeper').stopSlaSweeper();
     require('./src/resolutionSweeper').stopResolutionSweeper();
     require('./src/attachmentCacheSweeper').stopAttachmentCacheSweeper();
     require('./src/reportScheduler').stopReportScheduler();
+    require('./src/services/dailyReminderService').stopDailyReminders();
     require('./src/ingestionWatchdog').stopIngestionWatchdog();
     require('./src/graph/subscriptionService').getSubscriptionService().stopLifecycle();
     server.close(async () => {

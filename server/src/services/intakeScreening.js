@@ -330,6 +330,10 @@ const MAX_BANNER_TAIL_WORDS = 5;
 /** Banner phrases, anchored at the start of the subject. */
 const GREETING_BANNERS = [
   {
+    label: 'international observance greeting',
+    re: /^happy\s+international\s+(?:men['’]?s|women['’]?s)\s+day\b/,
+  },
+  {
     label: 'independence greeting',
     re: /^(?:[a-z]+\s*@\s*\d+\s+)?happy\s+independence(?:\s+day)?\b/,
   },

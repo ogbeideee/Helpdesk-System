@@ -251,6 +251,7 @@ function createMailService(options = {}) {
         break;
 
       case 'skipped_non_ticket':
+      case 'held_for_review':
         logger.log(
           `[graph] message ${messageId} skipped by relevance policy ` +
             `(${result.reason || 'policy'})`,
@@ -289,6 +290,7 @@ function createMailService(options = {}) {
       skipped_self: 0,
       skipped_automated: 0,
       skipped_non_ticket: 0,
+      held_for_review: 0,
       rejected: 0,
       failed: 0,
       dry_run: 0,

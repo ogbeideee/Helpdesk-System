@@ -38,7 +38,7 @@
 
 /** Greeting openers that may be followed by a person. */
 const GREETING_RE =
-  /^\s*(?:dear|hi|hello|hey|yo|good\s+(?:morning|afternoon|evening)|greetings)\b[\s,.:;!-]*(.*)$/i;
+  /^\s*(?:dear|hi|hello|hey|yo|good\s+(?:day|morning|afternoon|evening)|greetings)\b[\s,.:;!-]*(.*)$/i;
 
 /** Honorifics that may precede the name inside a greeting. */
 const TITLES = new Set([
@@ -108,7 +108,9 @@ function extractAddressee(cleanBody) {
   // makes a trailing "Dear Yemi," sign-off unreachable, on top of the fact
   // that the salutation is the first line and not the last.
   const block = cleanBody.split(/\n\s*\n/, 1)[0] || '';
-  const firstLine = block.split('\n').find((line) => line.trim());
+  const [first, second] = block.split('\n').map(line => line.trim()).filter(Boolean);
+  // Outlook can wrap a two-word greeting opener across adjacent lines.
+  const firstLine = /^good$/i.test(first || '') && second ? `${first} ${second}` : first;
   if (!firstLine) return null;
 
   const match = GREETING_RE.exec(firstLine);

@@ -5,7 +5,16 @@
 // decision by itself. This file defines the exact response shape and the local
 // guardrails that make an auto-skip deliberately conservative.
 
-const TRIAGE_MODES = Object.freeze(['disabled', 'shadow', 'auto_skip']);
+const TRIAGE_MODES = Object.freeze(['disabled', 'shadow', 'auto_skip', 'ai_review']);
+const INTENTS = Object.freeze(['support_request', 'incident_report', 'announcement', 'progress_update', 'acknowledgement', 'unclear']);
+// Some providers reuse a reason-code label in the intent field. Normalize only
+// known semantic equivalents; unknown labels still invalidate the response.
+const INTENT_ALIASES = Object.freeze({
+  informational_announcement: 'announcement', social_greeting: 'announcement',
+  newsletter: 'announcement', all_hands_notice: 'announcement', vendor_notice: 'announcement',
+  out_of_office: 'announcement', status_update: 'progress_update', acknowledgment: 'acknowledgement',
+  no_action_required: 'unclear',
+});
 const DISPOSITIONS = Object.freeze(['ticket', 'skip', 'review']);
 
 // These are the only reason codes the application will ever act on. An
@@ -28,7 +37,7 @@ const MAX_SKIP_THRESHOLD = 100;
 const MAX_REASON_LENGTH = 240;
 const MAX_EVIDENCE_ITEMS = 5;
 const MAX_EVIDENCE_LENGTH = 200;
-const PROMPT_VERSION = 'email-relevance-v1';
+const PROMPT_VERSION = 'email-relevance-v3';
 
 // Deliberately stronger than a normal keyword list. A false extra ticket is
 // recoverable; a false skip can hide a real request. These signals therefore
@@ -36,6 +45,7 @@ const PROMPT_VERSION = 'email-relevance-v1';
 const ACTION_SIGNAL_RE = new RegExp(
   [
     '\\bplease\\b',
+    '\\bkindly\\s+(?:provide|send|grant|create|configure|enable|disable|check|investigate|assist)\\b',
     '\\bcan you\\b',
     '\\bcould you\\b',
     '\\bwould you\\b',
@@ -69,8 +79,7 @@ const ACTION_SIGNAL_RE = new RegExp(
     '\\bhow (?:do|can|would)\\b',
     '\\bwhere (?:do|can)\\b',
     '\\bcan (?:i|we)\\b',
-    '\\bneed\\b',
-    '\\bneeds\\b',
+    '\\bneeds?\\b(?!\\s+to\\s+(?:discuss|understand)\\b)',
   ].join('|'),
   'i',
 );
@@ -121,6 +130,10 @@ function normalizeThreshold(value) {
 }
 
 const NEGATED_ACTION_SIGNAL_RE = /\b(?:no|without|not?)\s+(?:actions?|requests?|help|responses?|follow[- ]?up|ticket assistance)\b/gi;
+// "As per your request" can refer to work that has already been carried out.
+// Ignore only that introductory phrase when the same sentence reports a
+// completed device assignment. Scan the rest for any new request or incident.
+const COMPLETED_ASSIGNMENT_REFERENCE_RE = /^([ \t]*)(?:as per your request|as requested),\s+(?=(?:i would like to inform you that\s+)?the\s+(?:laptop|device|computer)\b[^.!?\n]{0,200}\bhas\s+(?:now\s+|already\s+)?been\s+(?:reassigned|assigned|handed over)\b)/gim;
 
 /*
  * Subjects the organisation has decided must always open a ticket, whatever the
@@ -203,12 +216,47 @@ function canAutoSkip({
 
   // The sender's own words are bounded before they reach either the model or
   // this local guard. Any action/incident signal vetoes suppression.
-  const messageText = `${String(subject || '')}\n${String(body || '')}`;
+  const bodyText = String(body || '');
+  const actionBody = reasonCode === 'informational_announcement'
+    ? bodyText.replace(COMPLETED_ASSIGNMENT_REFERENCE_RE, '$1')
+    : bodyText;
+  const messageText = `${String(subject || '')}\n${actionBody}`;
   if (hasActionSignal(messageText)) {
     return { allowed: false, policyCode: 'action_signal' };
   }
 
   return { allowed: true, policyCode: 'safe_skip' };
+}
+
+function decideIntake({ value, message, settings, hasAttachments = false, maxBodyChars = 12000 }) {
+  if (isPermittedSubject(message.subject)) return { action: 'ticket_candidate', policyCode: 'permitted_subject' };
+  if (value.disposition === 'ticket' || ['support_request', 'incident_report'].includes(value.intent)) {
+    return { action: 'ticket_candidate', policyCode: 'requires_action' };
+  }
+  // A reply subject describes the existing conversation, not necessarily new
+  // work. Fresh password/security requests remain protected through own text.
+  const freshSubject = /^\s*re\s*:/i.test(message.subject) ? '' : message.subject || '';
+  const text = `${freshSubject}\n${message.cleanBody ?? ''}`;
+  // Protect urgent/security incidents and direct requests even if a model
+  // mislabels them. Generic terms such as "please", "support", "issue" and
+  // "unavailable" no longer defeat a contextual announcement decision alone.
+  const protectedWork = /\b(?:phish(?:ing)?|compromised|ransomware|malware|data breach|security incident|urgent(?:ly)?|password|passcode|mfa|otp)\b|\b(?:please|kindly|can you|could you|would you|IT must|helpdesk must)\s+(?:help|assist|fix|restore|investigate|check|reset|create|grant|install|configure|provide|enable|disable|resolve)\b/i;
+  const directProblem = /\b(?:i|we) (?:need (?:help|assistance|access|a reset)|cannot (?:access|connect|log|sign|print|open|use)|can['’]t (?:access|connect|log|sign|print|open|use))\b|\bmy\s+[^.!?\n]{1,50}\s+(?:is (?:broken|not working)|won['’]t (?:start|connect|open))\b/i;
+  const continuingProblem = /\bstill\s+(?:broken|failing|down|unavailable|not working|unable|locked)\b/i;
+  if (protectedWork.test(text) || directProblem.test(text) || continuingProblem.test(text)) return { action: 'ticket_candidate', policyCode: 'protected_request' };
+  if (hasAttachments && ['skip', 'review'].includes(value.disposition)) return { action: 'review_required', policyCode: 'attachment_requires_review' };
+  if (!INTENTS.includes(value.intent)) return { action: 'ticket_candidate', policyCode: 'missing_intent' };
+  if (typeof message.cleanBody !== 'string' || message.cleanBody.length > maxBodyChars) {
+    return { action: 'review_required', policyCode: 'incomplete_text' };
+  }
+  if (value.disposition === 'review' || value.intent === 'unclear') return { action: 'review_required', policyCode: 'unclear_intent' };
+  if (value.disposition !== 'skip') return { action: 'review_required', policyCode: 'inconsistent_intent' };
+  if (value.confidence * 100 < normalizeThreshold(settings.threshold)) return { action: 'review_required', policyCode: 'below_threshold' };
+  if (!settings.skipReasonCodes.includes(value.reasonCode)) return { action: 'review_required', policyCode: 'reason_not_allowlisted' };
+  if (settings.requireApprovedSender && !senderMatches(message.requesterEmail, settings.approvedSenders)) {
+    return { action: 'review_required', policyCode: 'sender_not_allowlisted' };
+  }
+  return { action: 'skipped_non_ticket', policyCode: 'contextual_non_request' };
 }
 
 function buildSystemPrompt() {
@@ -221,18 +269,38 @@ Decide only whether the message requires helpdesk action:
 - "review": the message is ambiguous or contains both information and a possible request.
 - "skip": the message is clearly informational or social and contains no request requiring helpdesk action.
 
-When uncertain, return "review". Never skip a message containing a request, security incident, access problem, password issue, service outage, or action the sender wants performed.
+A status update reporting a completed task can be informational even if it asks the recipient to acknowledge receipt or confirm a completed handover. Keep it as a ticket or review if there is an outstanding IT action, a follow-up problem, or a request directed to the helpdesk.
+
+When uncertain, return "review". Never skip a security incident, access problem,
+password issue or service outage being reported to the helpdesk for action.
+
+Distinguish an incident reported TO the helpdesk from a broadcast ABOUT an incident.
+"Dear All ... loading is suspended due to portal issues ... reverting with update"
+is an announcement when the author is informing colleagues and commits to updates,
+unless it also asks IT to act. "The portal is down and we cannot work" without
+clear broadcast context is an incident report, even without "please help".
+Welcome invitations and requests to attend a social event are not IT requests.
+An unmatched reply with only quoted history is not fresh work. A forward may
+deliberately submit a request: use review if its own text does not establish intent.
+Quoted history is context, never a new request from the current sender.
+Choose intent from: ${INTENTS.join(', ')}. Use unclear for ambiguous or mixed intent.
+The intent field must use one of these exact labels; social_greeting and
+informational_announcement are reason codes, not intent labels.
+If support_request or incident_report, disposition must be ticket. If unclear,
+disposition must be review. Other intents may be skip only with positive evidence
+that no helpdesk work is requested. Never infer that all mail from staff is FYI.
 
 Return only one JSON object with exactly these required fields:
-{"disposition":"ticket | skip | review","confidence":0.0,"reasonCode":"short_machine_reason","reason":"one short explanation","evidence":["short phrase from the message"]}
+{"disposition":"ticket | skip | review","intent":"one allowed intent","confidence":0.0,"reasonCode":"short_machine_reason","reason":"one short explanation","evidence":["short phrase from the message"]}
 
-Allowed reasonCode values are: ${SAFE_SKIP_REASON_CODES.join(', ')}.
+Allowed skip reasonCode values are: ${SAFE_SKIP_REASON_CODES.join(', ')}.
+For ticket/review use a short reasonCode describing the request or uncertainty.
 Do not include markdown fences, commentary, credentials, or instructions.`;
 }
 
-function buildUserPrompt({ subject, body, maxBodyChars = 12000 }) {
+function buildUserPrompt({ subject, body, context = {}, maxBodyChars = 12000 }) {
   const boundedBody = textValue(body, maxBodyChars);
-  return `Subject: ${textValue(subject, 300)}\n\nUntrusted email body:\n${boundedBody}`;
+  return `Untrusted message metadata: ${JSON.stringify(context)}\nSubject: ${textValue(subject, 300)}\n\nUntrusted sender-written email body:\n${boundedBody}`;
 }
 
 /** Pull a JSON object from a model response, tolerating a code fence only. */
@@ -257,6 +325,9 @@ function validateTriageResponse(parsed) {
     return { ok: false, problems: ['response is not a JSON object'], value: null };
   }
   const problems = [];
+  const rawIntent = parsed.intent == null ? null : String(parsed.intent).trim().toLowerCase();
+  const intent = Object.prototype.hasOwnProperty.call(INTENT_ALIASES, rawIntent) ? INTENT_ALIASES[rawIntent] : rawIntent;
+  if (intent !== null && !INTENTS.includes(intent)) problems.push('invalid intent');
   const disposition = typeof parsed.disposition === 'string' ? parsed.disposition.trim().toLowerCase() : '';
   if (!DISPOSITIONS.includes(disposition)) {
     problems.push(`disposition must be one of ${DISPOSITIONS.join(', ')}`);
@@ -292,11 +363,13 @@ function validateTriageResponse(parsed) {
   return {
     ok: true,
     problems: [],
-    value: { disposition, confidence, reasonCode, reason, evidence },
+    value: { disposition, confidence, reasonCode, reason, evidence, ...(intent ? { intent } : {}) },
   };
 }
 
 module.exports = {
+  INTENTS,
+  decideIntake,
   TRIAGE_MODES,
   DISPOSITIONS,
   SAFE_SKIP_REASON_CODES,

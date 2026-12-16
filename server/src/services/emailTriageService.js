@@ -24,6 +24,7 @@ const {
   parseSenderEntries,
   parseSkipReasonCodes,
   validateTriageResponse,
+  decideIntake,
 } = require('./emailTriagePolicy');
 
 const DEFAULT_MODEL = 'openai/gpt-oss-20b';
@@ -73,7 +74,7 @@ function getRuntimeConfig() {
     timeoutMs: envInt('GROQ_TRIAGE_TIMEOUT_MS', DEFAULT_TIMEOUT_MS, 1000, 15000),
     maxBodyChars: envInt('GROQ_TRIAGE_MAX_BODY_CHARS', DEFAULT_MAX_BODY_CHARS, 1000, 50000),
     maxOutputTokens: envInt('GROQ_TRIAGE_MAX_OUTPUT_TOKENS', DEFAULT_MAX_OUTPUT_TOKENS, 100, 1000),
-    promptVersion: String(process.env.GROQ_TRIAGE_PROMPT_VERSION || PROMPT_VERSION).trim() || PROMPT_VERSION,
+    promptVersion: PROMPT_VERSION,
     // This is an environment-level emergency stop. The admin setting can be
     // changed at runtime, but this flag cannot be overridden by the UI.
     hardKillSwitch: envBool('INTAKE_TRIAGE_KILL_SWITCH', false),
@@ -98,11 +99,12 @@ async function getSettings(client = prisma) {
     requireApprovedSender: Number(values.intakeRelevanceRequireApprovedSender) === 1,
     approvedSenders: parseSenderEntries(values.intakeRelevanceApprovedSenders),
     skipReasonCodes: requestedCodes.length ? requestedCodes : [...DEFAULT_SKIP_REASON_CODES],
+    reviewAlertAgentIds: String(values.intakeReviewAlertAgentIds || '').split(',').map(Number).filter(id => Number.isSafeInteger(id) && id > 0),
   };
 }
 
 function decisionAction(action) {
-  return action === 'skipped_non_ticket' ? 'skipped_non_ticket' : 'ticket_candidate';
+  return ['skipped_non_ticket', 'review_required'].includes(action) ? action : 'ticket_candidate';
 }
 
 function safeReasonCode(value) {
@@ -169,7 +171,7 @@ async function callProviderWithRetry(args) {
   throw lastError;
 }
 
-async function requestGroq({ subject, body, config, fetchImpl = fetch }) {
+async function requestGroq({ subject, body, context, config, fetchImpl = fetch }) {
   if (!config.apiKey) throw new TriageProviderError('missing_api_key');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
@@ -190,7 +192,7 @@ async function requestGroq({ subject, body, config, fetchImpl = fetch }) {
           { role: 'system', content: buildSystemPrompt() },
           {
             role: 'user',
-            content: buildUserPrompt({ subject, body, maxBodyChars: config.maxBodyChars }),
+            content: buildUserPrompt({ subject, body, context, maxBodyChars: config.maxBodyChars }),
           },
         ],
       }),
@@ -213,7 +215,9 @@ async function requestGroq({ subject, body, config, fetchImpl = fetch }) {
     if (!parsed) throw new TriageProviderError('invalid_triage_json');
     const checked = validateTriageResponse(parsed);
     if (!checked.ok) throw new TriageProviderError('invalid_triage_schema');
-    return { value: checked.value, latencyMs: Date.now() - started };
+    const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    return { value: checked.value, latencyMs: Date.now() - started,
+      inputTokens: tokenCount(data.usage?.prompt_tokens), outputTokens: tokenCount(data.usage?.completion_tokens) };
   } catch (err) {
     if (controller.signal.aborted) throw new TriageProviderError('timeout');
     if (err instanceof TriageProviderError) throw err;
@@ -228,6 +232,31 @@ async function requestGroq({ subject, body, config, fetchImpl = fetch }) {
 async function findDecision(key, client) {
   if (!key || !client.emailTriageDecision || typeof client.emailTriageDecision.findUnique !== 'function') return null;
   return client.emailTriageDecision.findUnique({ where: { messageKey: key } });
+}
+
+async function messageContext(message, client, hasAttachments) {
+  const screening = require('./intakeScreening');
+  const reads = await Promise.allSettled([
+    settingsService.getAll(client, 'intake'),
+    client.agent?.findFirst({ where: { email: { equals: message.requesterEmail, mode: 'insensitive' } }, select: { id: true } }),
+  ]);
+  const settings = reads[0].status === 'fulfilled' ? reads[0].value : {};
+  let mailboxes = screening.parseAddressEntries(settings.intakeMailboxAddresses);
+  if (!mailboxes.length) mailboxes = screening.defaultMailboxAddresses();
+  const recipientsKnown = Boolean(message.recipients && mailboxes.length);
+  const to = screening.addressList(message.recipients?.to);
+  const cc = screening.addressList(message.recipients?.cc);
+  return {
+    senderKnownAccount: reads[1].status === 'fulfilled' && reads[1].value ? true : null,
+    directlyAddressedToHelpdesk: recipientsKnown ? mailboxes.some(v => to.includes(v)) : null,
+    helpdeskCopied: recipientsKnown ? mailboxes.some(v => cc.includes(v)) : null,
+    cleanedTextAvailable: typeof message.cleanBody === 'string',
+    isReply: Boolean(message.inReplyTo?.length || message.references?.length || /^\s*re\s*:/i.test(message.subject)),
+    isForward: /^\s*(?:re\s*:\s*)*(?:fw|fwd)\s*:/i.test(message.subject),
+    quotedHistoryPresent: Boolean(require('../email/emailParser').separateQuotedContent(message.body).quotedText),
+    attachmentPresent: Boolean(hasAttachments),
+    matchedExistingTicket: false,
+  };
 }
 
 async function persistDecision(data, client, logger = console) {
@@ -266,6 +295,9 @@ function rowToResult(row) {
     promptVersion: row.promptVersion || null,
     errorCode: row.errorCode || null,
     persisted: true,
+    intent: row.intent || null,
+    inputTokens: row.inputTokens ?? null,
+    outputTokens: row.outputTokens ?? null,
   };
 }
 
@@ -303,9 +335,7 @@ async function screenMessage(message, options = {}) {
     logger.warn('[triage] settings unavailable — failing open');
     return { ...base, errorCode: 'settings_unavailable' };
   }
-  if (settings.mode !== 'auto_skip') {
-    return { ...base, errorCode: settings.mode === 'shadow' ? 'shadow_mode' : 'disabled' };
-  }
+  if (settings.mode === 'disabled') return { ...base, errorCode: 'disabled' };
 
   let existing;
   try {
@@ -314,7 +344,16 @@ async function screenMessage(message, options = {}) {
     logger.warn('[triage] existing decision lookup failed — failing open');
     return { ...base, errorCode: 'decision_read_failed' };
   }
-  if (existing) return rowToResult(existing) || { ...base, errorCode: 'decision_read_failed' };
+  if (existing) {
+    const cached = rowToResult(existing);
+    // Legacy attachment vetoes are historical facts, not permanent authority
+    // to create a new ticket if the same message is replayed under AI review.
+    if (settings.mode === 'ai_review' && options.hasAttachments && ['skip', 'review'].includes(existing.disposition)) {
+      const reevaluated = decideIntake({ value: existing, message, settings, hasAttachments: true, maxBodyChars: config.maxBodyChars });
+      return { ...cached, action: reevaluated.action, policyCode: reevaluated.policyCode };
+    }
+    return settings.mode === 'shadow' ? { ...cached, action: 'ticket_candidate', errorCode: 'shadow_mode' } : cached;
+  }
 
   if (!config.apiKey) {
     const result = {
@@ -349,7 +388,8 @@ async function screenMessage(message, options = {}) {
   try {
     providerResult = await callProviderWithRetry({
       subject: message.subject,
-      body: message.cleanBody || message.body || '',
+      body: message.cleanBody ?? message.body ?? '',
+      context: options.context || await messageContext(message, client, options.hasAttachments),
       config,
       fetchImpl: options.fetchImpl || fetch,
     });
@@ -391,7 +431,7 @@ async function screenMessage(message, options = {}) {
       reasonCode: value.reasonCode,
       senderEmail: message.requesterEmail,
       subject: message.subject,
-      body: message.cleanBody || message.body || '',
+      body: message.cleanBody ?? message.body ?? '',
       approvedSenders: settings.approvedSenders,
       requireApprovedSender: settings.requireApprovedSender,
       allowedReasonCodes: settings.skipReasonCodes,
@@ -400,9 +440,15 @@ async function screenMessage(message, options = {}) {
     })
     : { allowed: false, policyCode: 'shadow_mode' };
 
-  const action = settings.mode === 'auto_skip' && policy.allowed
+  let action = settings.mode === 'auto_skip' && policy.allowed
     ? 'skipped_non_ticket'
     : 'ticket_candidate';
+  if (settings.mode === 'ai_review' || settings.mode === 'shadow') {
+    const contextual = decideIntake({ value, message, settings,
+      hasAttachments: Boolean(options.hasAttachments), maxBodyChars: config.maxBodyChars });
+    policy.policyCode = settings.mode === 'shadow' ? `shadow_${contextual.policyCode}` : contextual.policyCode;
+    action = settings.mode === 'shadow' ? 'ticket_candidate' : contextual.action;
+  }
   const result = {
     ...base,
     action,
@@ -427,12 +473,15 @@ async function screenMessage(message, options = {}) {
       policyCode: policy.policyCode,
       latencyMs: providerResult.latencyMs,
       errorCode: null,
+      intent: value.intent || null,
+      inputTokens: providerResult.inputTokens ?? null,
+      outputTokens: providerResult.outputTokens ?? null,
     },
     client,
     logger,
   );
 
-  if (!saved && action === 'skipped_non_ticket') {
+  if (!saved && action !== 'ticket_candidate') {
     // A decision that cannot be audited must never suppress a ticket.
     return { ...result, action: 'ticket_candidate', policyCode: 'decision_log_failed' };
   }
@@ -469,12 +518,17 @@ function summarize(rows, now = Date.now()) {
     p95LatencyMs: percentile(latencies, 0.95),
     lastDecisionAt: rows[0]?.createdAt || null,
     lastErrorCode: rows.find((row) => row.errorCode)?.errorCode || null,
+    inputTokens: rows.reduce((sum, row) => sum + (row.inputTokens || 0), 0),
+    outputTokens: rows.reduce((sum, row) => sum + (row.outputTokens || 0), 0),
   };
 }
 
 async function getManagementSnapshot(client = prisma) {
   const config = getRuntimeConfig();
   const settings = await getSettings(client);
+  const reviewAlertRecipients = settings.reviewAlertAgentIds.length ? await client.agent.findMany({
+    where: { id: { in: settings.reviewAlertAgentIds }, isActive: true, role: { in: ['admin', 'agent'] } }, select: { id: true, name: true, email: true },
+  }) : [];
   const rows = client.emailTriageDecision && typeof client.emailTriageDecision.findMany === 'function'
     ? await client.emailTriageDecision.findMany({
       orderBy: { createdAt: 'desc' },
@@ -493,11 +547,15 @@ async function getManagementSnapshot(client = prisma) {
         latencyMs: true,
         errorCode: true,
         createdAt: true,
+        intent: true,
+        inputTokens: true,
+        outputTokens: true,
       },
     })
     : [];
 
   return {
+    reviewAlertRecipients,
     settings: {
       mode: settings.mode,
       threshold: settings.threshold,

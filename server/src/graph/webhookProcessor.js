@@ -214,6 +214,7 @@ function createWebhookProcessor(options = {}) {
       skipped_self: 0,
       skipped_automated: 0,
       skipped_non_ticket: 0,
+      held_for_review: 0,
       rejected: 0,
       failed: 0,
       invalid: 0,

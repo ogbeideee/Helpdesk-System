@@ -52,4 +52,41 @@ async function snapshot(client = prisma, actor = null) {
     } } : {}),
   };
 }
-module.exports = { snapshot };
+async function personalSnapshot(agentId, client = prisma, now = new Date()) {
+  const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const corrections = await client.auditEvent.findMany({
+    where: { action: 'ticket.personal_sla_excluded', toValue: JSON.stringify({ agentId }) },
+    select: { metadata: true },
+  });
+  const excludedCycleIds = corrections.flatMap(({ metadata }) => {
+    try {
+      const ids = JSON.parse(metadata)?.cycleIds;
+      return Array.isArray(ids) ? ids.filter(Number.isSafeInteger) : [];
+    } catch { return []; }
+  });
+  const [rows, sla] = await Promise.all([
+    client.ticket.groupBy({
+      by: ['state', 'priority'],
+      where: { assignedAgentId: agentId, state: { in: OPEN_STATES } },
+      _count: { _all: true },
+    }),
+    slaService.dashboardSlaStats({
+      client, now,
+      cycleWhere: {
+        ticket: { assignedAgentId: agentId },
+        id: { notIn: excludedCycleIds },
+        startedAt: { gte: since },
+      },
+    }),
+  ]);
+  const queue = { new: 0, inProgress: 0, critical: 0, open: 0 };
+  for (const row of rows) {
+    const count = row._count._all;
+    queue.open += count;
+    queue[row.state === 'NEW' ? 'new' : 'inProgress'] += count;
+    if (row.priority === 'critical') queue.critical += count;
+  }
+  return { queue, sla };
+}
+
+module.exports = { snapshot, personalSnapshot };
