@@ -16,6 +16,12 @@ all.)
 
 ## Completed
 
+- **Release dependency audit (2026-12-16).** Updated Effect, SemVer and
+  the ExcelJS archive dependency chain. Weekly reports use the pinned
+  ExcelJS in-memory workbook entry for both import and export. The full
+  and production-only npm audits report zero findings. A push to the
+  reconciliation branch runs the Ubuntu image smoke and packaging workflow.
+
 - **Ubuntu release reconciliation (2026-12-16).** Read-only host inspection
   identified the running `helpdesk:provisioning-routing-2026-12-04` image as
   `sha256:485e1eb11a824b26211cf9dd19b25d1fc3e700f2c61075328066dbaa2a37fec3`.

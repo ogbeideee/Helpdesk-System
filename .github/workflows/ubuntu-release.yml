@@ -2,7 +2,7 @@ name: Ubuntu release
 
 on:
   push:
-    branches: [main, master, post-deployment-v1]
+    branches: [main, master, post-deployment-v1, codex/reconcile-ubuntu-release]
     paths:
       - .github/workflows/ubuntu-release.yml
       - Dockerfile
