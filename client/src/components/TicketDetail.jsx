@@ -27,7 +27,7 @@ const PRIORITY_LABELS = Object.fromEntries(PRIORITIES.map((p) => [p.value, p.lab
  * checked. What stays here is the one thing none of them can own: loading the
  * ticket, and running a mutation and folding the result back in.
  */
-export default function TicketDetail({ id, me, onChanged }) {
+export default function TicketDetail({ id, me, onChanged, queueLabel, onReturnToQueue }) {
   const [ticket, setTicket] = useState(() => peekRead(`/tickets/${id}?history=recent`));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,6 +39,7 @@ export default function TicketDetail({ id, me, onChanged }) {
   const dirtyGroup = useRef(false);
   const [resolveOpen, setResolveOpen] = useState(false);
   const [closeConfirm, setCloseConfirm] = useState(false);
+  const [nonSupportConfirm, setNonSupportConfirm] = useState(false);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [candidates, setCandidates] = useState(null);
   const [candidatesError, setCandidatesError] = useState('');
@@ -174,8 +175,8 @@ export default function TicketDetail({ id, me, onChanged }) {
 
   return (
     <div className="page ticket-workspace">
-      <button className="crumb" onClick={() => window.location.hash = '/tickets'}>
-        <Icon name="chevronRight" className="ticket-back-icon" size={12} /> All tickets
+      <button className="crumb" onClick={onReturnToQueue}>
+        <Icon name="chevronRight" className="ticket-back-icon" size={12} /> {queueLabel}
       </button>
 
       {error && <ErrorState message={error} />}
@@ -354,8 +355,28 @@ export default function TicketDetail({ id, me, onChanged }) {
         />
       )}
 
+      {me.role === 'admin' && ticket.source === 'email' && ['NEW', 'IN_PROGRESS'].includes(ticket.state) && (
+        <div className="danger-zone">
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setNonSupportConfirm(true)}>
+            Mark as not a support request
+          </button>
+        </div>
+      )}
+      {nonSupportConfirm && (
+        <ConfirmDialog
+          title="Mark as not a support request?"
+          message="This closes the ticket without emailing the requester and saves your correction for future intake."
+          confirmLabel="Mark and close"
+          busy={busy}
+          onCancel={() => setNonSupportConfirm(false)}
+          onConfirm={async () => {
+            const ok = await run(() => api.markNotSupportRequest(id), 'Marked as not a support request');
+            if (ok) setNonSupportConfirm(false);
+          }}
+        />
+      )}
       {me.role === 'admin' && (
-        <DeleteZone id={id} onDeleted={() => { window.location.hash = '/tickets'; }} />
+        <DeleteZone id={id} onDeleted={onReturnToQueue} />
       )}
 
       {toastNode}
@@ -372,10 +393,9 @@ function Composer({ ticket, noteText, setNoteText, noteMode, setNoteMode, busy, 
   return (
     <section className={`card ticket-composer ${isPublic ? '' : 'is-internal'}`}>
       <div className="card-head">
-        <h2>{isPublic ? 'Reply to requester' : 'Add internal note'}</h2>
         <div className="composer-toggle" role="group" aria-label="Note visibility">
-          <button aria-pressed={isPublic} className={isPublic ? 'is-active' : ''} onClick={() => setNoteMode('public')}>Public</button>
-          <button aria-pressed={!isPublic} className={!isPublic ? 'is-active' : ''} onClick={() => setNoteMode('internal')}>Internal</button>
+          <button aria-pressed={isPublic} className={isPublic ? 'is-active' : ''} onClick={() => setNoteMode('public')}>Reply</button>
+          <button aria-pressed={!isPublic} className={!isPublic ? 'is-active' : ''} onClick={() => setNoteMode('internal')}>Internal Note</button>
         </div>
       </div>
       <div className="composer">
@@ -405,7 +425,7 @@ function Composer({ ticket, noteText, setNoteText, noteMode, setNoteMode, busy, 
               disabled={busy || !noteText.trim()}
               onClick={onSend}
             >
-              {isPublic ? 'Send to requester' : 'Add note'}
+              {isPublic ? 'Send Reply' : 'Add note'}
             </button>
           </div>
         </div>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../api.js';
 import { Avatar, Field, useToast } from './ui.jsx';
 import EmailTriageSettings from './EmailTriageSettings.jsx';
+import IntakeReview from './IntakeReview.jsx';
 import OperationsSettings from './OperationsSettings.jsx';
 
 /**
@@ -112,9 +113,12 @@ export default function SettingsPage({ me, onUpdated }) {
           </button>
         </div>
       </section>
-      <section className="card">
+      <form className="card" method="post" aria-labelledby="settings-security-heading" noValidate onSubmit={(e) => {
+        e.preventDefault();
+        if (!pwBusy) savePassword();
+      }}>
         <div className="card-head">
-          <h2>Security</h2>
+          <h2 id="settings-security-heading">Security</h2>
           <span className="muted small">Change your password</span>
         </div>
         <p className="muted small" style={{ marginTop: 0 }}>
@@ -123,9 +127,11 @@ export default function SettingsPage({ me, onUpdated }) {
           until it expires; your next sign-in uses the new password.
         </p>
 
+        <input type="email" name="username" autoComplete="username" value={me.email || ''} readOnly hidden />
         <Field label="Current password" required>
           <input
             type="password"
+            name="current-password"
             value={pw.currentPassword}
             autoComplete="current-password"
             onChange={setPwField('currentPassword')}
@@ -134,6 +140,7 @@ export default function SettingsPage({ me, onUpdated }) {
         <Field label="New password" hint="At least 8 characters." required>
           <input
             type="password"
+            name="new-password"
             value={pw.newPassword}
             autoComplete="new-password"
             onChange={setPwField('newPassword')}
@@ -142,18 +149,18 @@ export default function SettingsPage({ me, onUpdated }) {
         <Field label="Confirm new password" required>
           <input
             type="password"
+            name="confirm-password"
             value={pw.confirm}
             autoComplete="new-password"
             onChange={setPwField('confirm')}
-            onKeyDown={(e) => e.key === 'Enter' && !pwBusy && savePassword()}
           />
         </Field>
         <div className="btn-row">
-          <button className="btn btn-primary btn-sm" disabled={pwBusy} onClick={savePassword}>
+          <button type="submit" className="btn btn-primary btn-sm" disabled={pwBusy}>
             {pwBusy ? 'Changing…' : 'Change password'}
           </button>
         </div>
-      </section>
+      </form>
 
       <section className="card">
         <div className="card-head">
@@ -179,6 +186,7 @@ export default function SettingsPage({ me, onUpdated }) {
       </section>
 
       {me.role === 'admin' && <EmailTriageSettings />}
+      {me.role === 'admin' && <IntakeReview />}
       {me.role === 'admin' && <OperationsSettings />}
 
       {toastNode}

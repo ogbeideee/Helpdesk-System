@@ -8,6 +8,7 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api.js';
+import { hasPermission } from '../agentPermissions.js';
 import { PRIORITIES, CATEGORIES } from '../constants.js';
 import { slaOverview, cycleSummary } from '../slaView.js';
 import {
@@ -47,8 +48,8 @@ export function PropertiesCard({ ticket, busy, groupPick, setGroupPick, run, me 
   function loadGroups() { setGroupsError(''); api.groups().then(setGroups).catch(() => setGroupsError('Assignment groups are unavailable.')); }
   useEffect(loadGroups, []);
 
-  const isAdmin = me.role === 'admin';
-  const changes = ticketPropertyChanges(ticket, { priority: priorityPick, category: categoryPick, group: groupPick }, isAdmin);
+  const canChangeGroup = hasPermission(me, 'tickets.route');
+  const changes = ticketPropertyChanges(ticket, { priority: priorityPick, category: categoryPick, group: groupPick }, canChangeGroup);
   const changed = Object.keys(changes).length > 0;
   const group = groups.find((g) => g.key === (ticket.team?.key || ''));
   // The engine's own answer for THIS ticket — the bar of the routing rule that
@@ -105,8 +106,8 @@ export function PropertiesCard({ ticket, busy, groupPick, setGroupPick, run, me 
             className="insp-select"
             aria-label="Assignment group"
             value={groupPick}
-            disabled={busy || !isAdmin || Boolean(groupsError)}
-            title={isAdmin ? '' : 'Only an administrator can change the assignment group'}
+            disabled={busy || !canChangeGroup || Boolean(groupsError)}
+            title={canChangeGroup ? '' : 'Changing the assignment group requires permission'}
             onChange={(e) => setGroupPick(e.target.value)}
           >
             <option value="">Triage</option>

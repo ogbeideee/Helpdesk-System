@@ -67,7 +67,7 @@ function request(path, options = {}) {
   // Public confirmations, session validation and assignment decisions always
   // consult the server. Cache only authenticated display data.
   const cached = !options.method && getToken() && !/^\/(auth|public)\//.test(path)
-    && !/assignment-candidates|availability\/preview|notifications|\/tickets\?.*q=/.test(path);
+    && !/assignment-candidates|availability\/preview|notifications|system-status|\/tickets\?.*q=/.test(path);
   return cached ? reads.read(path) : networkRequest(path, options);
 }
 
@@ -100,6 +100,7 @@ export const api = {
   previewGreeting: greeting => request('/admin/operations/greeting-preview', body({ greeting })),
   retryDelivery: id => request(`/admin/operations/deliveries/${id}/retry`, body({})),
   diagnostics: () => request('/admin/diagnostics'),
+  systemStatus: () => request('/system-status'),
   // ---- auth ----
   async login(email, password) {
     const data = await request('/auth/login', body({ email, password, session: 'cookie' }));
@@ -134,6 +135,7 @@ export const api = {
   groups: () => request('/assignment-groups'),
   assignmentPools: () => request('/assignment-pools'),
   dashboard: () => request('/dashboard'),
+  personalDashboard: () => request('/dashboard/personal'),
   people: () => request('/tickets/people'),
   ticketQueue: (params = {}) => request(queuePath(params)),
   stats: () => request('/stats'),
@@ -151,6 +153,7 @@ export const api = {
   createTicket: (payload) => request('/tickets', body(payload)),
   updateTicket: (id, payload) => request(`/tickets/${id}`, patch(payload)),
   deleteTicket: (id) => request(`/tickets/${id}`, { method: 'DELETE' }),
+  markNotSupportRequest: (id) => request(`/tickets/${id}/not-support-request`, body({})),
   assignTicket: (id, payload) => request(`/tickets/${id}/assign`, body(payload)),
   reassignTicket: (id, payload) => request(`/tickets/${id}/reassign`, body(payload)),
   assignmentCandidates: (id) => request(`/tickets/${id}/assignment-candidates`),
@@ -227,6 +230,16 @@ export const api = {
   updateEmailTriageSettings: (payload) => request('/email-triage/settings', patch(payload)),
   disableEmailTriageAutoSkip: () => request('/email-triage/kill-switch', body({})),
   testEmailTriageProvider: () => request('/email-triage/test', body({})),
+  intakeReviews: (state = 'pending') => request(`/email-triage/reviews?state=${encodeURIComponent(state)}`),
+  intakeReviewLabels: () => request('/email-triage/review-labels'),
+  resolveIntakeReview: (id, payload) => request(`/email-triage/reviews/${id}/resolve`, body(payload)),
+  async downloadReviewAttachment(id, index, filename) {
+    const response = await fetch(`${BASE}/email-triage/reviews/${id}/attachments/${index}`, { headers: authHeaders(), signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Unable to download attachment');
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
 
   // ---- Microsoft 365 integration (admin; status + explicit credential check) ----
   m365: () => request('/microsoft-365'),
@@ -235,6 +248,9 @@ export const api = {
   // ---- agent administration ----
   createAgent: (payload) => request('/agents', body(payload)),
   updateAgent: (id, payload) => request(`/agents/${id}`, patch(payload)),
+  setAgentPermissions: (id, expected, permissions) => request(`/agents/${id}/permissions`, {
+    method: 'PUT', body: JSON.stringify({ expected, permissions }),
+  }),
   addAgentMembership: (id, teamId) => request(`/agents/${id}/memberships`, body({ teamId })),
   removeAgentMembership: (id, teamId) => request(`/agents/${id}/memberships/${teamId}`, { method: 'DELETE' }),
 

@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { api, getToken, refreshPageReads } from './api.js';
+import { hasPermission } from './agentPermissions.js';
 import { startPageRefresh } from './refreshScheduler.js';
 import { PageHeaderContext } from './pageHeader.js';
 import { Avatar, Icon } from './components/ui.jsx';
@@ -9,6 +10,7 @@ import ConfirmResolutionPage from './components/ConfirmResolutionPage.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import Dashboard from './components/Dashboard.jsx';
 import TicketsPage from './components/TicketsPage.jsx';
+import SystemStatusPage from './components/SystemStatusPage.jsx';
 import AvailabilityControl from './components/AvailabilityControl.jsx';
 import TopBar from './components/TopBar.jsx';
 
@@ -81,7 +83,9 @@ const MOBILE_NAV_QUERY = '(max-width: 768px)';
 const ROUTE_META = {
   'weekly-report': {title:'My Weekly Report',subtitle:'Record activities, review your week and export to Excel.'},
   dashboard: { title: 'Service Desk Overview', subtitle: 'Live operations view of the IT helpdesk' },
-  list: { title: 'Tickets', subtitle: 'Every request in the queue' },
+  list: { title: 'Team Tickets', subtitle: 'Every request in the queue' },
+  'my-tickets': { title: 'My Tickets', subtitle: 'Tickets assigned to you' },
+  'system-status': { title: 'System Status', subtitle: 'Helpdesk service and integration health' },
   detail: { title: 'Ticket', subtitle: null },
   new: { title: 'New Ticket', subtitle: 'Log a walk-up or phone request — the assignment engine routes it automatically.' },
   edit: { title: 'Edit Ticket', subtitle: 'Subject and description can be corrected here.' },
@@ -182,13 +186,16 @@ export default function App() {
   }, [me]);
 
   const isAdmin = me?.role === 'admin';
+  const canViewReports = hasPermission(me, 'reports.view');
 
   const navGroups = useMemo(() => {
     const operations = [
       { path: '/', label: 'Dashboard', icon: 'dashboard' },
-      { path: '/tickets', label: 'Tickets', icon: 'tickets' },
+      { path: '/my-tickets', label: 'My Tickets', icon: 'inbox' },
+      { path: '/tickets', label: 'Team Tickets', icon: 'tickets' },
       { path: '/handovers', label: 'Handovers', icon: 'handovers', badge: handoverCount },
       { path: '/weekly-report', label: 'My Weekly Report', icon: 'reports' },
+      { path: '/system-status', label: 'System Status', icon: 'activity' },
     ];
     const admin = isAdmin
       ? [
@@ -203,6 +210,12 @@ export default function App() {
         ]
       : [];
     const workspace = [{ path: '/groups', label: 'Assignment Groups', icon: 'groups' }];
+    if (canViewReports && !isAdmin) {
+      workspace.push(
+        { path: '/reports', label: 'Reports', icon: 'reports' },
+        { path: '/sla-reports', label: 'SLA Reports', icon: 'activity' },
+      );
+    }
     /* Operations is never collapsible: it is where the work is, and it should
        not be possible to hide it. Administration starts closed — eight items
        already force the rail to scroll — and Workspace stays open for its one
@@ -214,7 +227,7 @@ export default function App() {
         : []),
       { key: 'workspace', label: 'Workspace', items: workspace, collapsible: true, defaultOpen: true },
     ];
-  }, [isAdmin, handoverCount]);
+  }, [isAdmin, canViewReports, handoverCount]);
 
   /** A section is open unless the user has said otherwise (or it defaults shut). */
   const navGroupOpen = (group) => openNavGroups[group.key] ?? group.defaultOpen ?? true;
@@ -260,13 +273,21 @@ export default function App() {
   if (me === undefined) return <div className="boot-screen"><span className="spinner" /></div>;
   if (me === null) return <Login onLogin={setMe} />;
 
+  const fromMyTickets = route.query.from === 'my-tickets';
+  const ticketOrigin = fromMyTickets ? '?from=my-tickets' : '';
   let content;
   switch (route.name) {
     case 'list':
-      content = <TicketsPage agent={me} initialFilters={route.query} onOpen={(id) => navigate(`/tickets/${id}`)} />;
+    case 'my-tickets':
+      content = <TicketsPage key={`${me.id}:${route.name}:${route.search}`} agent={me} personal={route.name === 'my-tickets'} initialFilters={route.query} onOpen={(id) => navigate(`/tickets/${id}${route.name === 'my-tickets' ? '?from=my-tickets' : ''}`)} />;
+      break;
+    case 'system-status':
+      content = <SystemStatusPage />;
       break;
     case 'detail':
-      content = <TicketDetail id={route.id} me={me} onChanged={refreshSignal} />;
+      content = <TicketDetail id={route.id} me={me} onChanged={refreshSignal}
+        queueLabel={fromMyTickets ? 'My Tickets' : 'Team Tickets'}
+        onReturnToQueue={() => navigate(fromMyTickets ? '/my-tickets' : '/tickets')} />;
       break;
     case 'new':
       content = (
@@ -280,8 +301,8 @@ export default function App() {
       content = (
         <TicketForm
           ticketId={route.id}
-          onSaved={() => navigate(`/tickets/${route.id}`)}
-          onCancel={() => navigate(`/tickets/${route.id}`)}
+          onSaved={() => navigate(`/tickets/${route.id}${ticketOrigin}`)}
+          onCancel={() => navigate(`/tickets/${route.id}${ticketOrigin}`)}
         />
       );
       break;
@@ -307,10 +328,10 @@ export default function App() {
       content = isAdmin ? <SlaSettingsPage /> : <Denied />;
       break;
     case 'sla-reports':
-      content = isAdmin ? <SlaReportsPage /> : <Denied />;
+      content = canViewReports ? <SlaReportsPage /> : <Denied />;
       break;
     case 'reports':
-      content = isAdmin ? <ReportsPage /> : <Denied />;
+      content = canViewReports ? <ReportsPage /> : <Denied />;
       break;
     case 'weekly-report':
       content = ['agent','admin'].includes(me.role) ? <WeeklyReportPage me={me} /> : <Denied />;
@@ -505,6 +526,8 @@ function parseHash() {
   const base = { search, query };
   switch (hash) {
     case '/tickets': return { ...base, name: 'list', path: '/tickets' };
+    case '/my-tickets': return { ...base, name: 'my-tickets', path: '/my-tickets' };
+    case '/system-status': return { ...base, name: 'system-status', path: '/system-status' };
     case '/tickets/new': return { ...base, name: 'new', path: '/tickets' };
     case '/handovers': return { ...base, name: 'handovers', path: '/handovers' };
     case '/settings': return { ...base, name: 'settings', path: '/settings' };

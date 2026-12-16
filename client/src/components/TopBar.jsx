@@ -137,7 +137,9 @@ function GlobalSearch({ people, onFirstUse, routeKey }) {
         <span className="search-icon"><Icon name="search" size={15} /></span>
         <input
           ref={inputRef}
-          type="text"
+          type="search"
+          name="global-search"
+          autoComplete="off"
           role="combobox"
           aria-expanded={showPanel}
           aria-controls="global-search-results"

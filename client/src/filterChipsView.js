@@ -27,6 +27,7 @@ export function filterChips(filters, { groups = [], agents = [] } = {}) {
   add('priority', 'Priority', PRIORITIES.find((p) => p.value === f.priority)?.label);
   add('category', 'Category', f.category);
   add('group', 'Group', groups.find((g) => g.key === f.group)?.name);
+  add('createdWithin', 'Created', `Last ${f.createdWithin} days`);
   add(
     'agentId',
     'Assigned to',

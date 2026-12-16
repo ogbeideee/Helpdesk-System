@@ -82,6 +82,8 @@ export default function AgentsPage({ me }) {
   const [workload, setWorkload] = useState({}); // agentId -> {new, inProgress}
   const [error, setError] = useState('');
   const [editorAgent, setEditorAgent] = useState(null);
+  const [permissionAgent, setPermissionAgent] = useState(null);
+  const [permissionCatalog, setPermissionCatalog] = useState(() => peekRead('/agents')?.permissionCatalog ?? []);
   const [confirmDeactivate, setConfirmDeactivate] = useState(null);
   const [busyAgentId, setBusyAgentId] = useState(null);
   const [dataVersion, setDataVersion] = useState(0);
@@ -93,6 +95,7 @@ export default function AgentsPage({ me }) {
       const a = await api.agents();
       setAgents(a.agents);
       setTeams(a.teams);
+      setPermissionCatalog(a.permissionCatalog ?? []);
       setDataVersion((v) => v + 1);
       setWorkload(Object.fromEntries(a.agents.map(agent => [agent.id, {
         total: agent.openWorkload, new: agent.newTickets, inProgress: agent.inProgressTickets,
@@ -249,6 +252,9 @@ export default function AgentsPage({ me }) {
                     </td>
                     <td className="nowrap table-actions" style={{ textAlign: 'right' }}>
                       <button className="btn btn-ghost btn-sm" onClick={() => setEditorAgent(a)}>Edit</button>
+                      {a.role === 'agent' && permissionCatalog.length > 0 && (
+                        <button className="btn btn-ghost btn-sm" onClick={() => setPermissionAgent(a)}>Permissions</button>
+                      )}
                       {me && a.id !== me.id && (
                         <>
                           <button
@@ -291,6 +297,19 @@ export default function AgentsPage({ me }) {
         />
       )}
 
+      {permissionAgent && (
+        <AgentPermissions
+          agent={permissionAgent}
+          catalog={permissionCatalog}
+          onClose={() => setPermissionAgent(null)}
+          onSaved={async () => {
+            setPermissionAgent(null);
+            showToast('Permissions saved.');
+            await load();
+          }}
+        />
+      )}
+
       {confirmDeactivate && (
         <ConfirmDialog
           title={`Deactivate ${confirmDeactivate.name}?`}
@@ -314,6 +333,60 @@ export default function AgentsPage({ me }) {
 
       {toastNode}
     </div>
+  );
+}
+
+function AgentPermissions({ agent, catalog, onClose, onSaved }) {
+  const expected = agent.permissions ?? [];
+  const [selected, setSelected] = useState(() => new Set(expected));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const groups = [...new Set(catalog.map(permission => permission.group))];
+  const changed = selected.size !== expected.length || expected.some(key => !selected.has(key));
+
+  async function save(event) {
+    event.preventDefault();
+    if (busy || !changed) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.setAgentPermissions(agent.id, expected, [...selected]);
+      await onSaved();
+    } catch (failure) {
+      setError(failure.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`Permissions for ${agent.name}`} onClose={busy ? undefined : onClose} width={520}>
+      <form onSubmit={save} className="agent-permissions-form">
+        {groups.map(group => (
+          <fieldset key={group} disabled={busy}>
+            <legend>{group}</legend>
+            {catalog.filter(permission => permission.group === group).map(({ key, label, description }) => (
+              <label key={key} className="agent-permission-option">
+                <input type="checkbox" checked={selected.has(key)} onChange={(event) => {
+                  const checked = event.target.checked;
+                  setSelected(current => {
+                    const next = new Set(current);
+                    if (checked) next.add(key);
+                    else next.delete(key);
+                    return next;
+                  });
+                }} />
+                <span><strong>{label}</strong><small className="muted">{description}</small></span>
+              </label>
+            ))}
+          </fieldset>
+        ))}
+        {error && <p role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save permissions'}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

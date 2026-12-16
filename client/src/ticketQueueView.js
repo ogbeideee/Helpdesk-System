@@ -1,7 +1,8 @@
 import { STATES } from './constants.js';
 
 export const PAGE_SIZE = 25;
-export const EMPTY_FILTERS = { view: '', status: '', priority: '', category: '', group: '', agentId: '' };
+export const EMPTY_FILTERS = { view: '', status: '', priority: '', category: '', group: '', agentId: '', createdWithin: '' };
+export const PERSONAL_DUE_VIEW = { key: 'sla-due-soon', label: 'SLA due soon', empty: 'None of your tickets are approaching an SLA deadline.' };
 
 /* The one-click questions an agent actually asks of the queue. The label and
    the empty-state copy live here; what each key MEANS is decided by the
@@ -17,7 +18,7 @@ export const QUICK_VIEWS = [
 /* The active quick view, or undefined. One lookup, used by the control, the
    header line and the empty state so the three can never name it differently. */
 export function activeQuickView(filters) {
-  return QUICK_VIEWS.find((v) => v.key === filters?.view);
+  return [...QUICK_VIEWS, PERSONAL_DUE_VIEW].find((v) => v.key === filters?.view);
 }
 
 /* The API's `counts` block, normalised for rendering.
@@ -102,6 +103,7 @@ export function writeShowActivity(on) {
 }
 
 export const SORTS = {
+  sla: { label: 'SLA deadline', dir: 'asc' },
   updated: { label: 'Last activity', dir: 'desc' },
   created: { label: 'Created', dir: 'desc' },
   priority: { label: 'Priority', dir: 'asc' },

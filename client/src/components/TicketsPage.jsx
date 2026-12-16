@@ -6,6 +6,9 @@ import { filterChips } from '../filterChipsView.js';
 import { STATES, PRIORITIES, CATEGORIES } from '../constants.js';
 import { usePageHeader } from '../pageHeader.js';
 import { slaOverview } from '../slaView.js';
+import { hasPermission } from '../agentPermissions.js';
+import { PersonalTicketOverview, SavedTicketViews } from './PersonalTicketTools.jsx';
+import { PersonalDashboardPanels } from './Dashboard.jsx';
 import {
   ErrorState, EmptyState, StateBadge, PriorityBadge, ConfirmationChip, NextResponseLine,
   Avatar, Icon, timeAgo, fmtDateTime, useToast, usePopover, ConfirmDialog,
@@ -127,11 +130,11 @@ function SkeletonRows({ rows = 6, columns }) {
   );
 }
 
-export default function TicketsPage({ onOpen, initialFilters, agent }) {
-  const [filters, setFilters] = useState(() => fromQuery(initialFilters));
+export default function TicketsPage({ onOpen, initialFilters, agent, personal = false }) {
+  const [filters, setFilters] = useState(() => fromQuery(personal ? { ...initialFilters, agentId: '' } : initialFilters));
   const [page, setPage] = useState(1);
-  const [sort, setSort] = useState({ key: 'updated', dir: SORTS.updated.dir });
-  const query = useMemo(() => ({ ...filters, page, sort: sort.key, direction: sort.dir }), [filters, page, sort]);
+  const [sort, setSort] = useState(() => personal ? { key: 'sla', dir: 'asc' } : { key: 'updated', dir: 'desc' });
+  const query = useMemo(() => ({ ...filters, scope: personal ? 'personal' : '', page, sort: sort.key, direction: sort.dir }), [filters, personal, page, sort]);
   const queryKey = queuePath(query);
   const [tickets, setTickets] = useState(() => peekRead(queryKey)?.tickets ?? null);
   const [total, setTotal] = useState(() => peekRead(queryKey)?.total ?? 0);
@@ -150,12 +153,14 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
   const [bulkGroup, setBulkGroup] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [closeConfirm, setCloseConfirm] = useState(false);
+  const [deleteIds, setDeleteIds] = useState(null);
+  const canBulkDelete = !personal && agent?.role === 'admin';
   const [showToast, toastNode] = useToast();
 
   useEffect(() => {
     api.groups().then(setGroups).catch(() => {});
-    api.people().then((people) => setAgentOptions(people.map(person => ({ agentId: person.id, name: person.name })))).catch(() => {});
-  }, []);
+    if (!personal) api.people().then((people) => setAgentOptions(people.map(person => ({ agentId: person.id, name: person.name })))).catch(() => {});
+  }, [personal]);
 
   const loadVersion = useRef(0);
   const load = useCallback(() => {
@@ -183,7 +188,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
   useEffect(() => {
     setSelectedIds(new Set());
     setPage(1);
-  }, [filters.view, filters.status, filters.priority, filters.category, filters.group, filters.agentId]);
+  }, [filters]);
   useEffect(() => {
   }, [load]);
 
@@ -204,6 +209,15 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
   function applyQuickView(key) {
     setPage(1);
     setFilters((f) => (f.view === key ? EMPTY_FILTERS : { ...EMPTY_FILTERS, view: key }));
+  }
+
+  function applyPersonalFilters(next, savedSort) {
+    const view = ['needs-response', 'sla-overdue', 'sla-due-soon'].includes(next.view) ? next.view : '';
+    setFilters(fromQuery({ ...next, view, agentId: '' }));
+    if (savedSort && Object.hasOwn(SORTS, savedSort.key)) {
+      setSort({ key: savedSort.key, dir: savedSort.dir === 'desc' ? 'desc' : 'asc' });
+    }
+    setPage(1);
   }
 
   function toggleSelected(id) {
@@ -308,6 +322,30 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
     }
   }
 
+  async function deleteSelectedTickets() {
+    if (!canBulkDelete || !deleteIds?.length || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const failed = [];
+      for (const id of deleteIds) {
+        try {
+          await api.deleteTicket(id);
+        } catch (error) {
+          failed.push({ id, message: error.message });
+        }
+      }
+      setSelectedIds(new Set(failed.map(({ id }) => id)));
+      const count = deleteIds.length - failed.length;
+      showToast(failed.length
+        ? `${count} deleted. ${failed.length} could not be deleted. ${failed[0].message}`
+        : `${count} ticket${count === 1 ? '' : 's'} deleted.`, failed.length ? 'error' : undefined);
+      setDeleteIds(null);
+      window.dispatchEvent(new Event('td:changed'));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   const sorted = tickets || [];
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
@@ -330,6 +368,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
   const chips = filterChips(filters, { groups, agents: agentOptions });
   // Compact density hands the secondary columns' width to the subject.
   const columns = queueColumns(density, showActivity);
+  if (personal) columns.agent = false;
 
   /* The header says what the number counts. "86 tickets" is ambiguous — all of
      them, or the ones the filters left? A filtered queue therefore reads as
@@ -345,12 +384,19 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
 
   return (
     <div className="page">
+      {personal && (
+        <>
+          <PersonalDashboardPanels />
+          <PersonalTicketOverview counts={rawCounts?.personal} filters={filters} onFilter={applyPersonalFilters} />
+          <SavedTicketViews agentId={agent.id} filters={filters} sort={sort} onApply={applyPersonalFilters} />
+        </>
+      )}
       {/* The quick views are the front door: four questions an agent asks
           every day, each one click and each one a complete filter of its own.
           They sit above the control strip because they are a shortcut past it,
           not another control inside it. */}
       <div className="quick-views" role="group" aria-label="Quick views">
-        {QUICK_VIEWS.map((v) => (
+        {QUICK_VIEWS.filter((v) => !personal || v.key === 'sla-overdue').map((v) => (
           <button
             key={v.key}
             type="button"
@@ -534,14 +580,23 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
               {groups.map((g) => <option key={g.key} value={g.key}>{g.name}</option>)}
             </select>
           </label>
-          <label className="mini-field">
+          {!personal && <label className="mini-field">
             <span>Assigned to</span>
             <select value={filters.agentId} onChange={(e) => setFilter('agentId', e.target.value)}>
               <option value="">Anyone</option>
               <option value="unassigned">Unassigned</option>
               {agentOptions.map((a) => <option key={a.agentId} value={a.agentId}>{a.name}</option>)}
             </select>
-          </label>
+          </label>}
+          {personal && (
+            <label className="mini-field">
+              <span>Created</span>
+              <select value={filters.createdWithin} onChange={(e) => setFilter('createdWithin', e.target.value)}>
+                <option value="">Any time</option>
+                {[7, 30, 90].map((days) => <option key={days} value={days}>Last {days} days</option>)}
+              </select>
+            </label>
+          )}
           {anyFilter && (
             <button className="btn btn-ghost btn-sm" onClick={() => { setFilters(EMPTY_FILTERS); setMoreOpen(false); }}>
               Clear all
@@ -568,18 +623,23 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
                 {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
-            <label className="mini-field">
+            {hasPermission(agent, 'tickets.route') && <label className="mini-field">
               <span>Group</span>
               <select value={bulkGroup} onChange={(e) => setBulkGroup(e.target.value)} disabled={bulkBusy}>
                 <option value="">No change</option>
                 {groups.map((g) => <option key={g.key} value={g.key}>{g.name}</option>)}
               </select>
-            </label>
+            </label>}
           </div>
           <div className="bulk-actions">
             <button type="button" className="btn btn-danger btn-sm" onClick={() => setCloseConfirm(true)} disabled={bulkBusy}>
               Close selected…
             </button>
+            {canBulkDelete && (
+              <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleteIds([...selectedIds])} disabled={bulkBusy}>
+                Delete selected…
+              </button>
+            )}
             <button type="button" className="btn btn-primary btn-sm" onClick={applyBulkChanges} disabled={bulkBusy}>
               {bulkBusy ? 'Updating…' : 'Apply changes'}
             </button>
@@ -614,7 +674,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
                 <Th id={null}>Subject &amp; requester</Th>
                 <Th id="status" sort={sort} setSort={changeSort} width={112}>Status</Th>
                 <Th id="priority" sort={sort} setSort={changeSort} width={104}>Priority</Th>
-                <Th id={null} width={248}>SLA</Th>
+                <Th id="sla" sort={sort} setSort={changeSort} width={248}>SLA</Th>
                 {columns.group && <Th id={null} width={132}>Group</Th>}
                 {columns.agent && <Th id={null} width={142}>Assigned to</Th>}
                 {columns.age && <Th id="created" sort={sort} setSort={changeSort} width={72} align="right">Created</Th>}
@@ -776,6 +836,17 @@ export default function TicketsPage({ onOpen, initialFilters, agent }) {
           busy={bulkBusy}
           onConfirm={closeSelectedTickets}
           onCancel={() => { if (!bulkBusy) setCloseConfirm(false); }}
+        />
+      )}
+      {canBulkDelete && deleteIds && (
+        <ConfirmDialog
+          title={`Delete ${deleteIds.length} selected ticket${deleteIds.length === 1 ? '' : 's'}?`}
+          message="This permanently deletes the selected tickets and their conversations from the helpdesk."
+          confirmLabel="Delete selected"
+          danger
+          busy={bulkBusy}
+          onConfirm={deleteSelectedTickets}
+          onCancel={() => { if (!bulkBusy) setDeleteIds(null); }}
         />
       )}
       {toastNode}

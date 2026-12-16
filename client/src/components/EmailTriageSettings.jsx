@@ -7,6 +7,7 @@ const MODES = [
   { value: 'disabled', label: 'Disabled — no model calls' },
   { value: 'shadow', label: 'Shadow — record only, always ticket' },
   { value: 'auto_skip', label: 'Auto-skip — conservative suppression' },
+  { value: 'ai_review', label: 'AI review — create, hold or exclude' },
 ];
 
 function formFrom(data) {
@@ -62,7 +63,7 @@ export default function EmailTriageSettings() {
 
   const dirty = !sameForm(form, formFrom(data));
   const hardStopped = data.runtime.hardKillSwitch;
-  const autoSkipActive = data.settings.mode === 'auto_skip' && !hardStopped;
+  const autoSkipActive = ['auto_skip', 'ai_review'].includes(data.settings.mode) && !hardStopped;
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
 
   async function save() {
@@ -153,15 +154,15 @@ export default function EmailTriageSettings() {
         <div className="callout callout-warning" role="status">
           <strong>Auto-skip is active for approved policy classes.</strong>
           <div className="muted">
-            Any uncertainty, provider error, malformed response, unapproved sender or action signal
-            creates a ticket. Use Disable auto-skip below for an immediate stop.
+            AI review holds uncertain mail for administrator review and retains excluded mail for recovery.
+            Provider and persistence failures create tickets. Legacy auto-skip keeps its existing policy.
           </div>
         </div>
       )}
       {autoSkipActive && data.settings.requireApprovedSender && data.settings.approvedSenders.length === 0 && (
         <div className="callout callout-warning" role="status">
           <strong>No approved senders are configured.</strong>
-          <div className="muted">Auto-skip will currently create tickets for every message.</div>
+          <div className="muted">No sender is eligible for automatic exclusion. AI review will hold non-requests for review; legacy auto-skip creates tickets.</div>
         </div>
       )}
 
@@ -174,13 +175,7 @@ export default function EmailTriageSettings() {
         <div className="triage-metric"><span>Errors</span><strong className={data.metrics.errors ? 'warn-text' : ''}>{metric(data.metrics.errors)}</strong><small>{metric(data.metrics.errorRate, '%')} of decisions</small></div>
       </div>
 
-      <div className="callout callout-warning" role="status">
-        <strong>Cloud privacy checkpoint</strong>
-        <div className="muted">
-          Real subject/body text leaves this server when the model is enabled. Confirm your Groq
-          Zero Data Retention and organizational privacy approval before selecting Auto-skip.
-        </div>
-      </div>
+      <p className="muted small">When enabled, Groq receives the subject, sender-written text and limited message context. Attachments are never sent.</p>
 
       <div className="settings-group-label">Runtime policy</div>
       <div className="settings-grid">
@@ -189,7 +184,7 @@ export default function EmailTriageSettings() {
             {MODES.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
           </select>
         </Field>
-        <Field label="Minimum auto-skip confidence (%)" hint="The local policy also blocks action signals and unapproved senders.">
+        <Field label="Minimum auto-skip confidence (%)" hint="AI review holds lower-confidence non-requests. Protected requests still create tickets.">
           <input type="number" min="95" max="100" value={form.threshold} onChange={(e) => set('threshold', e.target.value)} disabled={busy} />
         </Field>
       </div>
@@ -249,6 +244,8 @@ export default function EmailTriageSettings() {
       <span className="settings-note">
         Model: {data.runtime.model} · prompt: {data.runtime.promptVersion} · timeout: {data.runtime.timeoutMs} ms · key: {data.runtime.keyConfigured ? 'configured' : 'missing'} · circuit: {data.runtime.circuit?.open ? 'open' : 'closed'}
       </span>
+      <p className="muted small">Recorded token usage (latest 500 decisions): {metric(data.metrics.inputTokens)} input · {metric(data.metrics.outputTokens)} output. Older records may have no usage data.</p>
+      <p className="muted small">Review email alerts: {(data.reviewAlertRecipients || []).map(person => `${person.name} (${person.email})`).join(', ') || 'No recipients configured'}.</p>
 
       {testResult && (
         <div className={`callout ${testResult.ok ? 'callout-success' : 'callout-error'}`} role="status">

@@ -1,5 +1,5 @@
 const OUTCOMES = { created: 'Ticket created', comment_added: 'Reply added', appended: 'Reply added', reopened: 'Ticket reopened',
-  skipped_self: 'Helpdesk sender ignored', skipped_automated: 'Screened out', skipped_non_ticket: 'Not a helpdesk request' };
+  skipped_self: 'Helpdesk sender ignored', skipped_automated: 'Screened out', skipped_non_ticket: 'Not a helpdesk request', held_for_review: 'Awaiting intake review' };
 export function outcomeLabel(value) { return OUTCOMES[value] || String(value || 'Unknown').replace(/_/g, ' '); }
 export function deliveryLabel(value) { return ({ pending: 'Waiting to retry', sending: 'Sending', delivered: 'Sent', failed: 'Failed', expired: 'Retry expired' })[value] || 'Unknown'; }
 export function operationTime(value) { return value ? new Date(value).toLocaleString() : '—'; }
