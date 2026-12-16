@@ -301,7 +301,7 @@ async function main() {
     await prisma.routingRule.update({ where: { id: networkRule.id }, data: { preferredAgentId: null } });
   }
 
-  /* ---- lowest workload, then round-robin ---------------------------- */
+  /* ---- round-robin across unequal workloads ---------------------------- */
   {
     const { nextTicketNumber } = require('../src/ticketNumbers');
     const giveTickets = async (agentId, count) => {
@@ -318,24 +318,28 @@ async function main() {
       }
     };
 
-    // netSenior busy, netMid free -> netMid should win on workload.
     await giveTickets(netSenior.id, 3);
-    const d = await route('Router keeps rebooting', 'Hardware');
-    eq('workload: the least-loaded qualified agent is chosen', d.agent && d.agent.id, netMid.id);
-    check('workload: reason names the workload', /lowest workload/.test(d.reason), d.reason);
-
-    // Equal workload -> least-recently-assigned wins (round-robin).
-    await prisma.ticket.deleteMany({ where: { graphMessageId: { startsWith: `${MARK}load-` } } });
     const long = new Date('2020-01-01T00:00:00Z');
     const recent = new Date();
     await prisma.agent.update({ where: { id: netMid.id }, data: { lastAssignedAt: recent } });
     await prisma.agent.update({ where: { id: netSenior.id }, data: { lastAssignedAt: long } });
     const rr = await route('Network switch failure', 'Hardware');
-    eq('round-robin: tie broken by least-recently-assigned', rr.agent && rr.agent.id, netSenior.id);
+    eq('round-robin: least recently assigned wins with more open tickets', rr.agent && rr.agent.id, netSenior.id);
 
-    // And the winner is stamped, so the next tie goes the other way.
+    // And the winner is stamped, so the next assignment goes the other way.
     const rr2 = await route('Another network switch failure', 'Hardware');
     eq('round-robin: rotates on the next ticket', rr2.agent && rr2.agent.id, netMid.id);
+
+    const restricted = await engine.assign({
+      category: 'Hardware', priority: 'moderate', forceTeamId: network.id,
+      restrictedAgentIds: [netSenior.id],
+    }, prisma, quiet);
+    eq('restricted rotation only picks a listed agent', restricted.agent?.id, netSenior.id);
+    const explicit = await engine.assign({
+      category: 'Hardware', priority: 'moderate', forceTeamId: network.id,
+      restrictedAgentIds: [netSenior.id], addressed: { agentId: netMid.id },
+    }, prisma, quiet);
+    eq('explicit addressee can take precedence over the rotation', explicit.agent?.id, netMid.id);
   }
 
   /* ---- no matching rule -> General IT Support ----------------------- */

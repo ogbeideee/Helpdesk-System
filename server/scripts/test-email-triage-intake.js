@@ -119,6 +119,30 @@ async function main() {
   check('skipped_non_ticket creates no ticket', await prisma.ticket.count() === before);
   check('relevance service ran once for the new message', calls === 1);
 
+  const discussion = 'We need to discuss the proposal. I need to understand their ask.';
+  const discussionResult = await intakeEmailMessage(payload({
+    subject: 'RE: Service quotations',
+    body: discussion,
+    cleanBody: discussion,
+  }), {
+    logger: quiet,
+    mailer,
+    hasAttachments: true,
+    attachments: [{ filename: 'logo.png', mimeType: 'image/png', isInline: true, content: Buffer.from('logo') }],
+    triageService: {
+      async screenMessage(message, options) {
+        return {
+          action: !options.hasAttachments && !triagePolicy.hasActionSignal(message.cleanBody)
+            ? 'skipped_non_ticket' : 'ticket_candidate',
+          reasonCode: 'informational_announcement',
+        };
+      },
+    },
+  });
+  check('discussion with only an inline logo can be skipped', discussionResult.status === 'skipped_non_ticket');
+  check('a discussion with an explicit support request still has an action signal',
+    triagePolicy.hasActionSignal(`${discussion} Please reset my password.`));
+
   const created = await intakeEmailMessage(payload(), { logger: quiet, mailer, triageService: triageOverride });
   check('ticket candidate continues through normal intake', created.status === 'created', JSON.stringify({ status: created.status }));
   check('normal intake still creates a ticket', await prisma.ticket.count() === before + 1);
@@ -137,6 +161,31 @@ async function main() {
     { logger: quiet, mailer, triageService: triageOverride },
   );
   check('existing-ticket reply bypasses relevance triage', reply.status === 'comment_added' && calls === callsBeforeReply, JSON.stringify({ status: reply.status, calls }));
+
+  const announcement = {
+    subject: 'Staff webinar',
+    body: 'All staff are invited to join the wellness webinar.',
+  };
+  const options = { logger: quiet, mailer, triageService: triageOverride, channel: 'power_automate' };
+  const falsePositive = await intakeEmailMessage(payload(announcement), options);
+  const { closeOpenTicket } = require('../src/services/administrativeClosureService');
+  const correction = { note: 'Marked as not a support request', nonSupportRequest: true };
+  const denied = await closeOpenTicket(falsePositive.ticket, {
+    ...correction, agent: { role: 'agent' },
+  });
+  check('regular agents cannot mark a ticket as non-support', denied.status === 403);
+  const closed = await closeOpenTicket(falsePositive.ticket, {
+    ...correction, agent: { role: 'admin', name: 'Test admin', email: 'admin@example.test' },
+  });
+  check('marking a false positive closes the ticket', closed.ticket?.state === 'CLOSED');
+  const labels = await require('../src/services/intakeReviewService').labels({ role: 'admin' }, prisma);
+  check('ordinary ticket correction becomes a labeled evaluation example', labels.some(row => row.id && row.subject === announcement.subject && row.expected === 'skip'));
+  const repeated = await intakeEmailMessage(payload(announcement), options);
+  check('a new message matching the correction is skipped', repeated.status === 'skipped_non_ticket');
+  const changed = await intakeEmailMessage(payload({
+    ...announcement, body: 'Please help me access the webinar on my work laptop.',
+  }), options);
+  check('a changed message with the same subject still opens a ticket', changed.status === 'created');
 
   await cleanup();
   if (failures) {

@@ -120,6 +120,31 @@ async function main() {
     });
     const agentToken = agentLogin.data.token;
     check('agent login succeeds', Boolean(agentToken));
+    const permissionPath = `/api/agents/${agentLogin.data.agent.id}/permissions`;
+    const grant = (token, expected, permissions) => req(permissionPath, {
+      method: 'PUT', token, body: { expected, permissions },
+    });
+    check('agents cannot grant themselves permissions', (await grant(agentToken, [], ['reports.view'])).status === 403);
+    check('unknown permissions are rejected', (await grant(adminToken, [], ['admin'])).status === 400);
+    const granted = await grant(adminToken, [], ['reports.view']);
+    check('admin can delegate report access', granted.status === 200 && granted.data.permissions.includes('reports.view'));
+    check('delegated reports are available in an existing session', (await req('/api/reports', { token: agentToken })).status === 200);
+    check('delegated SLA reporting does not grant settings access',
+      (await req('/api/sla/report', { token: agentToken })).status === 200 &&
+      (await req('/api/sla/settings', { token: agentToken })).status === 403);
+    check('stale permission updates are rejected', (await grant(adminToken, [], ['tickets.reassign'])).status === 409);
+    check('admin can revoke report access', (await grant(adminToken, ['reports.view'], [])).status === 200);
+    check('revocation applies to the existing session', (await req('/api/reports', { token: agentToken })).status === 403);
+    const permissionAudit = await req(`/api/agents/${agentLogin.data.agent.id}/audit`, { token: adminToken });
+    check('permission grants and revocations are audited', permissionAudit.status === 200 &&
+      JSON.stringify(permissionAudit.data).includes('permission_granted') &&
+      JSON.stringify(permissionAudit.data).includes('permission_revoked'));
+    const publicStatus = await req('/api/system-status');
+    const staffStatus = await req('/api/system-status', { token: agentToken });
+    check('system status requires authentication', publicStatus.status === 401);
+    check('staff can check database and email health', staffStatus.status === 200 &&
+      staffStatus.data.checks.some((item) => item.id === 'database' && item.state === 'operational') &&
+      staffStatus.data.checks.some((item) => item.id === 'outbound'));
 
     // --- email triage management ---------------------------------------------
     const triageManagement = await req('/api/email-triage/management', { token: adminToken });
@@ -240,6 +265,18 @@ async function main() {
     });
     check('agent cannot assign a ticket that is not theirs', assignByAgent.status === 403, JSON.stringify(assignByAgent.data));
 
+    await grant(adminToken, [], ['tickets.reassign']);
+    const delegatedCandidates = await req(`/api/tickets/${ticketId}/assignment-candidates`, { token: agentToken });
+    check('delegated reassignment exposes cross-team candidates independently of routing', delegatedCandidates.status === 200 &&
+      delegatedCandidates.data.candidates.some(candidate => candidate.email === SOFTWARE_EMAIL && candidate.selectable) &&
+      delegatedCandidates.data.canChangeGroup === false);
+    await grant(adminToken, ['tickets.reassign'], ['tickets.route']);
+    const routingCandidates = await req(`/api/tickets/${ticketId}/assignment-candidates`, { token: agentToken });
+    check('delegated routing grants group changes independently of reassignment', routingCandidates.status === 200 &&
+      routingCandidates.data.canChangeGroup === true &&
+      !routingCandidates.data.candidates.some(candidate => candidate.email === SOFTWARE_EMAIL && candidate.selectable));
+    await grant(adminToken, ['tickets.route'], []);
+
     const assign = await req(`/api/tickets/${ticketId}/assign`, {
       method: 'POST',
       token: adminToken,
@@ -296,6 +333,17 @@ async function main() {
       body: { note: 'verified with requester' },
     });
     check('RESOLVED -> CLOSED works', closed.status === 200 && closed.data.state === 'CLOSED' && closed.data.closedAt);
+
+    const ownerId = assign.data.assignedAgent.id;
+    const ownerLogin = await req('/api/auth/login', { method: 'POST', body: { email: SOFTWARE_EMAIL, password: PASSWORD } });
+    const personalQueue = await req('/api/tickets/queue?scope=personal&status=CLOSED&sort=sla&direction=asc&createdWithin=7&agentId=unassigned&viewerId=0',
+      { token: ownerLogin.data.token });
+    check('personal queue uses session ownership and includes closed tickets', personalQueue.status === 200 &&
+      personalQueue.data.tickets.some((ticket) => ticket.id === ticketId) &&
+      personalQueue.data.tickets.every((ticket) => ticket.assignedAgentId === ownerId));
+    const otherQueue = await req(`/api/tickets/queue?scope=personal&agentId=${ownerId}&viewerId=${ownerId}`, { token: agentToken });
+    check('personal queue cannot be redirected to another owner', otherQueue.status === 200 &&
+      !otherQueue.data.tickets.some((ticket) => ticket.id === ticketId));
 
     const reopenClosedToNew = await req(`/api/tickets/${ticketId}/status`, {
       method: 'POST',

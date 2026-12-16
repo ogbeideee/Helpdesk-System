@@ -99,7 +99,7 @@ async function mkTicket(overrides = {}) {
 /* ====================================================================== */
 async function main() {
   const team = await prisma.team.create({ data: { key: 'sla-dash-test', name: 'SLA Dash Team' } });
-  await prisma.agent.create({
+  const tester = await prisma.agent.create({
     data: {
       name: 'SLA Dash Tester',
       email: `tester@${DOMAIN}`,
@@ -291,6 +291,16 @@ async function main() {
     eq('B3 response average unchanged', afterResolve.avgFirstResponseMs, before.avgFirstResponseMs);
     const cycle = (await loadCycles(created.data.id))[0];
     check('B3 cycle completed', cycle.endedAt !== null && cycle.resolutionDurationMs !== null && !cycle.resolutionBreached && !cycle.responseBreached);
+
+    const mine = await mkTicket({ assignedAgentId: tester.id, priority: 'critical' });
+    const other = await mkTicket();
+    for (const ticket of [mine, other]) await sla.startCycle(ticket, { cycleNumber: 1, startedAt: new Date() });
+    const personal = await req('/api/dashboard/personal?agentId=0', { token });
+    eq('personal dashboard responds', personal.status, 200);
+    eq('personal queue counts only the signed-in agent’s open tickets', personal.data.queue.open, 1);
+    eq('personal queue counts the owned critical ticket', personal.data.queue.critical, 1);
+    eq('personal SLA includes only owned cycles in the window', personal.data.sla.breaches.responseApplicable,
+      await prisma.ticketSlaCycle.count({ where: { ticket: { assignedAgentId: tester.id }, startedAt: { gte: new Date(Date.now() - 30 * 86400000) }, responseDueAt: { not: null } } }));
   } finally {
     server.kill();
   }

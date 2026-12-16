@@ -64,6 +64,51 @@ function fakeClient() {
 
 async function main() {
   triage._resetCircuit();
+  await check('signature-only staff mail is screened while meaningful subject and attachments are preserved', async () => {
+    const { isSignatureOnlyStaffMail } = require('../src/services/emailIntentPreview');
+    const input = {
+      cleanBody: '', subject: 'Account profile', requesterEmail: 'agent@example.com',
+      body: 'Kind regards,\nAlex Example\nEmail: agent@example.com\nTel: +1 555 010 1234',
+    };
+    const client = { agent: { findFirst: async () => ({ id: 1 }) } };
+    assert.strictEqual(await isSignatureOnlyStaffMail(input, { client }), true);
+    assert.strictEqual(await isSignatureOnlyStaffMail({ ...input, subject: 'Please reset my password' }, { client }), false);
+    assert.strictEqual(await isSignatureOnlyStaffMail(input, { client, hasAttachments: true }), false);
+    assert.strictEqual(await isSignatureOnlyStaffMail({ ...input, cleanBody: null }, { client }), false);
+    assert.strictEqual(await isSignatureOnlyStaffMail(input, { client: { agent: { findFirst: async () => null } } }), false);
+  });
+  await check('intent preview separates thread matching from action and preserves missing text', async () => {
+    const { previewEmailIntent } = require('../src/services/emailIntentPreview');
+    const message = { subject: 'Re: Email credential', inReplyTo: ['prior@example.com'] };
+    const thread = { thread: { state: 'RESOLVED' }, fromRequester: true };
+    assert.deepStrictEqual(await previewEmailIntent({ ...message, cleanBody: '' }, thread), { action: 'append', reason: 'no_new_text' });
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: null }, thread)).action, 'review');
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: 'Thank you!' }, thread)).action, 'append');
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: 'Still locked.' }, thread)).action, 'reopen');
+    const staff = { client: { agent: { findFirst: async () => ({ id: 1 }) } } };
+    const completion = 'Dear Alex,\n\nYour request has been treated.';
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: completion }, staff)).action, 'record_update');
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: completion + '\nPlease create the accounts.' }, staff)).action, 'create');
+    assert.strictEqual((await previewEmailIntent({ ...message, cleanBody: completion }, { ...staff, hasAttachments: true })).action, 'review');
+  });
+  await check('announcement replay distinguishes welcoming colleagues from provisioning', () => {
+    const { compareAnnouncementPolicy } = require('../src/services/announcementTriagePreview');
+    const input = {
+      disposition: 'skip', confidence: 0.99, reasonCode: 'informational_announcement',
+      subject: 'New Employees Introduction', senderEmail: baseMessage.requesterEmail,
+      approvedSenders: autoSettings.approvedSenders,
+      body: 'Please join us in welcoming the new colleagues. Please offer them your support as they settle in.',
+    };
+    const { current, candidate } = compareAnnouncementPolicy(input);
+    assert.strictEqual(current.policyCode, 'action_signal');
+    assert.strictEqual(candidate.policyCode, 'safe_skip');
+    for (const request of ['Please create their accounts.', 'They need access to payroll.', 'Their laptops are not working.']) {
+      assert.strictEqual(compareAnnouncementPolicy({ ...input, body: `${input.body} ${request}` }).candidate.allowed, false);
+    }
+    for (const extra of [{ hasAttachments: true }, { approvedSenders: [] }, { subject: 'New employee induction plan' }]) {
+      assert.strictEqual(compareAnnouncementPolicy({ ...input, ...extra }).candidate.allowed, false);
+    }
+  });
   await check('safe informational message may be skipped', () => {
     const result = policy.canAutoSkip({
       disposition: 'skip',
@@ -109,6 +154,31 @@ async function main() {
       allowedReasonCodes: autoSettings.skipReasonCodes,
     });
     assert.strictEqual(result.allowed, true);
+  });
+
+  await check('completed laptop reassignment can be skipped without losing outstanding requests', () => {
+    const confirmation = 'Dear Alex,\n\nAs per your request, I would like to inform you that the laptop previously assigned to Taylor has now been reassigned to Jordan.\n\nJordan, kindly confirm that the laptop has been reassigned for your use.';
+    const input = {
+      disposition: 'skip',
+      confidence: 0.99,
+      reasonCode: 'informational_announcement',
+      senderEmail: baseMessage.requesterEmail,
+      subject: 'Laptop reassignment',
+      body: confirmation,
+      approvedSenders: autoSettings.approvedSenders,
+    };
+    assert.deepStrictEqual(policy.canAutoSkip(input), { allowed: true, policyCode: 'safe_skip' });
+    for (const body of [
+      `${confirmation}\nKindly provide a replacement charger.`,
+      `${confirmation}\nThe device is not working.`,
+      'As per your request, the laptop still needs to be reassigned.',
+      'As per your request, kindly confirm whether the laptop has now been reassigned.',
+    ]) {
+      assert.strictEqual(policy.canAutoSkip({ ...input, body }).policyCode, 'action_signal');
+    }
+    assert.strictEqual(policy.canAutoSkip({ ...input, hasAttachments: true }).policyCode, 'attachment_present');
+    assert.strictEqual(policy.canAutoSkip({ ...input, approvedSenders: [] }).policyCode, 'sender_not_allowlisted');
+    assert.strictEqual(policy.canAutoSkip({ ...input, confidence: 0.9 }).policyCode, 'below_threshold');
   });
 
   await check('any attachment vetoes auto-skip', () => {

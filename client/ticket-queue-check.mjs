@@ -63,7 +63,8 @@ eq('a view and a status never travel together from the UI',
   queuePath({ ...EMPTY_FILTERS, view: 'mine', status: 'CLOSED' }), '/tickets/queue?view=mine&status=CLOSED');
 
 /* ---- sorts: the labels the column headers print --------------------- */
-eq('sort keys are stable', Object.keys(SORTS).join(','), 'updated,created,priority,status,ticket');
+eq('SLA sorting defaults to earliest deadline first', SORTS.sla.dir, 'asc');
+eq('existing sort keys stay available', Object.keys(SORTS).filter(key => key !== 'sla').join(','), 'updated,created,priority,status,ticket');
 eq('created is labelled for what it measures', SORTS.created.label, 'Created');
 eq('page size is the API contract', PAGE_SIZE, 25);
 

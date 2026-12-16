@@ -184,7 +184,6 @@ export const api = {
   agentAvailabilityHistory: (agentId) => request(`/workload/availability-history/${agentId}`),
   notifications: () => request('/workload/notifications'),
   markNotificationsRead: (ids) => request('/workload/notifications/read', body(ids ? { ids } : {})),
-  rebalance: (payload = {}) => request('/workload/rebalance', body(payload)),
   takeTicket: (id) => request(`/tickets/${id}/take`, body({})),
 
   // ---- handovers ----

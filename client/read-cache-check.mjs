@@ -48,7 +48,7 @@ const expired = cache.read('/tickets/1'); await tick(); calls.at(-1).resolve({ s
 for (const key of ['/agents', '/reports']) { const read = cache.read(key); await tick(); calls.at(-1).resolve({ key }); await read; }
 assert.equal(cache.peek('/tickets/1'), null, 'cache size is bounded');
 assert.equal(PAGE_SIZE, 25);
-assert.deepEqual(fromQuery({ status: 'NEW', q: 'ignored', agentId: 'unassigned' }), { view: '', status: 'NEW', priority: '', category: '', group: '', agentId: 'unassigned' });
+assert.deepEqual(fromQuery({ status: 'NEW', q: 'ignored', agentId: 'unassigned' }), { view: '', status: 'NEW', priority: '', category: '', group: '', agentId: 'unassigned', createdWithin: '' });
 assert.equal(queuePath({ status: '', page: 2, sort: 'priority', direction: 'asc' }), '/tickets/queue?page=2&sort=priority&direction=asc');
 console.log('Read cache passed: deduplication, immediate cache hits, refresh updates/failures, mutation races, expiry, session clearing and bounded memory. Queue query checks passed.');
 cache.clear();

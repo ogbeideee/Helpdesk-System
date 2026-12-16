@@ -1,4 +1,4 @@
-/* Workload, unattended-ticket claiming, availability and rebalancing.
+/* Workload, unattended-ticket claiming, and availability.
 
    Runs against a live ephemeral server. Every agent and ticket is created by
    the test; pre-existing staff are parked so the algorithms are deterministic.
@@ -9,6 +9,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
 process.env.PORT = process.env.PORT || '4166';
 // Keep the background balancer out of the way: this suite drives it directly.
 process.env.REBALANCE_INTERVAL_MS = '0';
+process.env.REBALANCE_EXCLUDED_TICKET_NUMBERS = 'TEST-PROTECTED';
 
 // Isolated database: this suite never touches the application's dev.db.
 // Must come before anything that loads the Prisma client.
@@ -238,37 +239,30 @@ async function main() {
   }
 
   /* ================================================================== */
-  /* 3. Assignment selection: lowest workload, then round-robin         */
+  /* 3. Assignment selection: round-robin across unequal workloads         */
   /* ================================================================== */
   {
     const engine = require('../src/services/assignmentEngine');
     const quiet = { log() {}, warn() {} };
 
-    // Alice loaded, Bob free -> Bob.
+    // Alice has more open work and was assigned least recently.
     for (let i = 0; i < 3; i++) {
       await mkTicket({ agentId: alice.id, teamId: general.id, label: `load-${i}` });
     }
-    const d = await engine.assign(
-      { category: 'Inquiry / Help', priority: 'moderate', text: 'general question', forceTeamId: general.id },
-      prisma, quiet
-    );
-    eq('selection: lowest workload wins', d.agent && d.agent.id, bob.id);
-
-    // Level them, then the tie goes to the least recently assigned.
-    await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: `${MARK}load-` } } });
     await prisma.agent.update({ where: { id: alice.id }, data: { lastAssignedAt: new Date('2020-01-01') } });
     await prisma.agent.update({ where: { id: bob.id }, data: { lastAssignedAt: new Date() } });
     const rr = await engine.assign(
       { category: 'Inquiry / Help', priority: 'moderate', text: 'general question', forceTeamId: general.id },
       prisma, quiet
     );
-    eq('selection: round-robin breaks the tie', rr.agent && rr.agent.id, alice.id);
+    eq('selection: oldest assignment wins with more open tickets', rr.agent && rr.agent.id, alice.id);
 
     const rr2 = await engine.assign(
       { category: 'Inquiry / Help', priority: 'moderate', text: 'general question', forceTeamId: general.id },
       prisma, quiet
     );
     eq('selection: rotation continues', rr2.agent && rr2.agent.id, bob.id);
+    await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: `${MARK}load-` } } });
 
     // An unavailable agent is never selected.
     await prisma.agent.update({ where: { id: bob.id }, data: { isAvailable: false } });
@@ -348,7 +342,7 @@ async function main() {
   }
 
   /* ================================================================== */
-  /* HTTP: availability, taking tickets, deactivation, rebalancing      */
+  /* HTTP: availability, taking tickets, and deactivation      */
   /* ================================================================== */
   const server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     env: { ...process.env, INITIAL_ADMIN_EMAIL: '', REBALANCE_INTERVAL_MS: '0' },
@@ -536,98 +530,6 @@ async function main() {
       await prisma.agent.updateMany({
         where: { email: { endsWith: `@${DOMAIN}` } }, data: { isAvailable: true },
       });
-    }
-
-    /* ---- Rebalancing -------------------------------------------------- */
-    {
-      await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: MARK } } });
-      await prisma.agent.updateMany({
-        where: { email: { endsWith: `@${DOMAIN}` } }, data: { isAvailable: true, isActive: true },
-      });
-      // Two participants only. Carol sits at zero in another group, and with a
-      // threshold of 3 she would legitimately attract a second move — correct
-      // behaviour, but it makes this section's arithmetic hard to read.
-      await prisma.agent.update({ where: { id: carol.id }, data: { isAvailable: false } });
-
-      // Alice 4 open, Bob 0 -> spread 4, above the threshold of 3.
-      for (let i = 0; i < 4; i++) {
-        await mkTicket({ agentId: alice.id, teamId: general.id, label: `bal-${i}` });
-      }
-      eq('rebalance: starting spread', (await workload.workloadFor(alice.id)) - (await workload.workloadFor(bob.id)), 4);
-
-      const first = await workload.rebalanceOnce({});
-      eq('rebalance: a move was made', first.moved, true);
-      eq('rebalance: it moved a NEW ticket', first.ticketState, 'NEW');
-      eq('rebalance: from the busiest agent', first.from, 'Alice Busy');
-      eq('rebalance: to the quietest', first.to, 'Bob Free');
-      eq('rebalance: only ONE ticket moved', await workload.workloadFor(bob.id), 1);
-      eq('rebalance: the busiest agent dropped by one', await workload.workloadFor(alice.id), 3);
-
-      // Recalculated: spread is now 2, below the threshold, so it stops.
-      const second = await workload.rebalanceOnce({});
-      eq('rebalance: stops once the spread is acceptable', second.moved, false);
-      check('rebalance: it explains why it stopped', /below the threshold/.test(second.reason), second.reason);
-
-      // A cycle is bounded and terminates.
-      await mkTicket({ agentId: alice.id, teamId: general.id, label: 'bal-extra-1' });
-      await mkTicket({ agentId: alice.id, teamId: general.id, label: 'bal-extra-2' });
-      const cycle = await workload.rebalanceCycle({});
-      check('rebalance: a cycle terminates with a reason', Boolean(cycle.stopped), JSON.stringify(cycle.stopped));
-      check('rebalance: it never exceeds the per-cycle cap', cycle.moves.length <= workload.MAX_MOVES_PER_CYCLE);
-      const finalSpread = Math.abs((await workload.workloadFor(alice.id)) - (await workload.workloadFor(bob.id)));
-      check('rebalance: the spread ends below the threshold', finalSpread < workload.IMBALANCE_THRESHOLD, String(finalSpread));
-
-      // NEW is preferred over IN_PROGRESS.
-      await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: MARK } } });
-      for (let i = 0; i < 3; i++) {
-        await mkTicket({ agentId: alice.id, teamId: general.id, state: 'IN_PROGRESS', label: `pref-prog-${i}` });
-      }
-      await mkTicket({ agentId: alice.id, teamId: general.id, state: 'NEW', label: 'pref-new' });
-      const pref = await workload.rebalanceOnce({});
-      eq('rebalance: prefers a NEW ticket over IN_PROGRESS', pref.ticketState, 'NEW');
-
-      // With only IN_PROGRESS left and the gap still >= 3, it moves one.
-      await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: MARK } } });
-      await prisma.ticket.updateMany({ where: { assignedAgentId: bob.id }, data: { assignedAgentId: null } });
-      for (let i = 0; i < 4; i++) {
-        await mkTicket({ agentId: alice.id, teamId: general.id, state: 'IN_PROGRESS', label: `only-prog-${i}` });
-      }
-      const progMove = await workload.rebalanceOnce({});
-      eq('rebalance: moves IN_PROGRESS when nothing else is available', progMove.moved, true);
-      eq('rebalance: and it is an IN_PROGRESS ticket', progMove.ticketState, 'IN_PROGRESS');
-
-      const progNote = await prisma.notification.findFirst({
-        where: { agentId: alice.id, type: 'ticket_rebalanced' }, orderBy: { id: 'desc' },
-      });
-      check('rebalance: the original agent is notified of an IN_PROGRESS move', Boolean(progNote));
-      check('rebalance: the notification records why',
-        progNote && /workload balancing/.test(progNote.body || ''), progNote && progNote.body);
-
-      const balAudit = await prisma.ticketAuditLog.findFirst({
-        where: { ticketId: progMove.ticketId }, orderBy: { id: 'desc' },
-      });
-      check('rebalance: the move is audited with a reason',
-        /workload balancing/.test(balAudit.note), balAudit.note);
-
-      await prisma.agent.update({ where: { id: carol.id }, data: { isAvailable: true } });
-
-      await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: MARK } } });
-      await prisma.agent.update({ where: { id: bob.id }, data: { isAvailable: false } });
-      for (let i = 0; i < 4; i++) {
-        await mkTicket({ agentId: alice.id, teamId: general.id, label: `nonmember-${i}` });
-      }
-      const nonmemberMove = await workload.rebalanceOnce({});
-      eq('rebalance: a non-member cannot receive a ticket', nonmemberMove.moved, false);
-      check('rebalance: the refusal is explained', /no movable ticket/.test(nonmemberMove.reason), nonmemberMove.reason);
-      await prisma.agent.update({ where: { id: bob.id }, data: { isAvailable: true } });
-      await prisma.ticket.deleteMany({ where: { shortDescription: { startsWith: MARK } } });
-
-      // Admin-only endpoint.
-      eq('rebalance: agents cannot trigger it',
-        (await req('/api/workload/rebalance', { method: 'POST', token: bobT })).status, 403);
-      const run = await req('/api/workload/rebalance', { method: 'POST', token: adminT, body: { dryRun: true } });
-      eq('rebalance: admin dry run responds', run.status, 200);
-      eq('rebalance: dry run makes no changes', run.data.dryRun, true);
     }
 
     /* ---- Cross-team fallback on reassignment --------------------------- */

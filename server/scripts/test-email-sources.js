@@ -205,6 +205,16 @@ async function main() {
     where: { id: threadTicket.id },
     data: { state: 'RESOLVED', resolvedAt: new Date(), resolution: 'Fixed.' },
   });
+  const participantReply = await intakeEmailMessage({
+    messageId: 'participant-reply@sources.test',
+    inReplyTo: ['thread-1@sources.test'],
+    subject: 'Re: Threading probe',
+    body: 'Thanks for the update.',
+    from: 'participant@sources.test',
+  }, { logger: QUIET, mailer, channel: 'imap' });
+  eq('C5 a participant reply is saved without reopening', participantReply.status, 'comment_added');
+  eq('C5 a participant reply preserves resolution', participantReply.ticket.resolution, 'Fixed.');
+  eq('C5 a participant reply has the correct author type', participantReply.comment.isRequester, false);
   const reopenReply = await intakeEmailMessage({
     messageId: 'thread-3@sources.test',
     internetMessageId: 'thread-3@sources.test',

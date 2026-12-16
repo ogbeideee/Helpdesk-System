@@ -103,6 +103,8 @@ async function main() {
     eq('A5 "Hi <name>," works', addressedOf('Hi Dare'), 'Dare');
     eq('A6 "Dear Mr. Dare," drops the honorific', addressedOf('Dear Mr. Dare,'), 'Dare');
     eq('A7 "Good morning <name>" works', addressedOf('Good morning Dare,'), 'Dare');
+    eq('A7 "Good Day Ibiyemi" works', addressedOf('Good Day Ibiyemi,'), 'Ibiyemi');
+    eq('A7 a wrapped Outlook greeting works', addressedOf('Good\nDay Ibiyemi,\n\nPlease create an account.'), 'Ibiyemi');
     eq('A8 a full name survives', addressedOf('Dear Dare Ojo,'), 'Dare Ojo');
 
     // A salutation is not the only line that can carry a name.
@@ -290,6 +292,25 @@ async function main() {
       quiet,
     );
     eq('D9 an in-group addressee takes a critical ticket', sameGroup.agent && sameGroup.agent.id, inGroup.id);
+
+    const overCapClient = Object.create(prisma);
+    Object.defineProperty(overCapClient, 'agent', { value: {
+      findFirst: async (query) => {
+        const candidate = await prisma.agent.findFirst(query);
+        return { ...candidate, _count: { assignedTickets: Number.MAX_SAFE_INTEGER } };
+      },
+      update: (query) => prisma.agent.update(query),
+    } });
+    process.env.ADDRESSED_WORKLOAD_EXEMPT_AGENT_IDS = String(inGroup.id);
+    try {
+      const aboveCap = await assignmentEngine.assign({
+        ...base, priority: 'critical',
+        addressed: { agentId: inGroup.id, matchedName: 'Dare' },
+      }, overCapClient, quiet);
+      eq('D9 exempt named agent receives work above the cap', aboveCap.addressedWorkloadExemptAgentId, inGroup.id);
+    } finally {
+      delete process.env.ADDRESSED_WORKLOAD_EXEMPT_AGENT_IDS;
+    }
   }
 
   {

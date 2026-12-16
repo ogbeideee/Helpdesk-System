@@ -78,8 +78,8 @@ function captureTransport() {
 }
 
 /** The mailer API bound to a capturing transport — what flows receive. */
-function captureMailer() {
-  return createMailer({ transport: captureTransport(), logger: { log() {}, error() {}, warn() {} } });
+function captureMailer(options = {}) {
+  return createMailer({ transport: captureTransport(), logger: { log() {}, error() {}, warn() {} }, ...options });
 }
 
 /** Transport whose sendMail/sendBroadcastMail always fail. */
@@ -415,12 +415,12 @@ async function main() {
   eq('D10 received replies send no extra mail', replyCap.sent.length, 0);
   eq('D11 received replies send no broadcast', replyCap.broadcasts.length, 0);
 
-  // D13 reply on a resolved ticket reopens with reopened wording
+  // A reply after closure sends a direct alert to the assigned agent.
   await prisma.ticket.update({
     where: { id: created.ticket.id },
-    data: { state: 'RESOLVED', resolvedAt: new Date(), resolution: 'Reset the client.' },
+    data: { state: 'CLOSED', resolvedAt: new Date(), closedAt: new Date(), resolution: 'Reset the client.' },
   });
-  const reopenMailer = captureMailer();
+  const reopenMailer = captureMailer({ durable: true, client: prisma });
   const reopenCap = reopenMailer.transport;
   const reopenIn = await intakeEmailMessage({
     messageId: '<flow-reopen@email.test>',
@@ -428,8 +428,13 @@ async function main() {
     body: 'Still broken after your fix.',
     from: REQUESTER,
   }, { logger: quiet, mailer: reopenMailer });
-  eq('D13 reply on resolved reopens', reopenIn.status, 'reopened');
-  eq('D14 reopening by email sends no duplicate alert', reopenCap.sent.length + reopenCap.broadcasts.length, 0);
+  eq('D13 reply on closed ticket reopens', reopenIn.status, 'reopened');
+  eq('D14 reopen queues before delivery', reopenCap.sent.length, 0);
+  eq('D14 one reopen alert queued', await prisma.notification.count({ where: { emailKind: 'ticket_reopened' } }), 1);
+  await reopenMailer.retryPending();
+  eq('D14 reopening sends one direct alert', reopenCap.sent.length, 1);
+  eq('D14 alert goes only to the assigned agent', outbound.recipientsOf(reopenCap.sent[0]), reopenIn.ticket.assignedAgent.email);
+  eq('D14 no team broadcast', reopenCap.broadcasts.length, 0);
 
   // D15-D17 SLA alerts: agents only, requester excluded, no recipients -> silent
   // Ada is a plain member (created after the intake flow so the round-robin

@@ -603,6 +603,10 @@ async function main() {
       { logger: quiet, mailer: captureMailer() }
     );
     eq('J22 a permitted subject beats the banner', induction.status, 'created');
+    eq('J23 International Men’s Day is a greeting with no new text',
+      screening.matchBannerSubject("HAPPY INTERNATIONAL MEN'S DAY", '')?.label, 'international observance greeting');
+    eq('J24 an IT request under an International Men’s Day greeting is kept',
+      screening.matchBannerSubject("Happy International Men’s Day", 'Please reset my password.'), null);
   }
 
   console.log('\n--- K. internal mail that only copied the mailbox ---');
