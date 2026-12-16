@@ -36,6 +36,9 @@ database_url=$(node -e '
 export SMOKE_PASSWORD
 SMOKE_PASSWORD=$(openssl rand -hex 18)
 app_options=(--network "$prefix" -e NODE_ENV=production
+  -e GRAPH_ENABLED=false -e IMAP_HOST= -e SMTP_HOST=
+  -e POWER_AUTOMATE_OUTBOUND_ENABLED=false -e POWER_AUTOMATE_INTAKE_KEY=
+  -e GROQ_API_KEY= -e INITIAL_ADMIN_EMAIL=
   -e "JWT_SECRET=$(openssl rand -hex 32)"
   -e "DATABASE_URL=$database_url" -e "DIRECT_URL=$database_url")
 docker run --rm "${app_options[@]}" "$image_id" npm run db:deploy --prefix server
