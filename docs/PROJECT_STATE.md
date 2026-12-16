@@ -16,6 +16,10 @@ all.)
 
 ## Completed
 
+- **License-free Gitleaks CI (2026-12-16).** The secret-scan workflow runs
+  the checksum-pinned upstream Gitleaks CLI with redaction and the checked-in
+  rules. Both scanners continue to check the branch history.
+
 - **Release dependency audit (2026-12-16).** Updated Effect, SemVer and
   the ExcelJS archive dependency chain. Weekly reports use the pinned
   ExcelJS in-memory workbook entry for both import and export. The full
