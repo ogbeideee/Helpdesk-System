@@ -105,11 +105,17 @@ Rollback after this migration requires a matching snapshot/revision or a
 forward compatibility repair; deploying the old image alone is insufficient.
 ## Ubuntu releases
 
-The Ubuntu release workflow builds a commit-tagged Docker image, checks
-production dependencies, and attaches the image and SHA-256 checksum to the
-GitHub Actions run. Download and extract the artifact from the selected commit
-after its tests pass. Transfer the artifact directory and `scripts/deploy-ubuntu.sh`
-to the Ubuntu VM over the existing SSH connection.
+The Ubuntu release workflow builds a commit-tagged Docker image with the
+source commit recorded in its OCI revision label. It starts that image by
+its image ID against disposable PostgreSQL and runs Chromium through agent
+sign-in, queue navigation, ticket resolution, the mobile drawer and admin
+Intake Review. The workflow exports the same image after the browser and
+production dependency checks pass.
+
+Select a commit whose regular CI checks passed. Download and extract its
+release artifact, then transfer the archive, its SHA-256 checksum, the
+`helpdesk-image.id` manifest and `scripts/deploy-ubuntu.sh` to the Ubuntu VM.
+Use the deployment script from the same commit as the release artifact.
 
 On the VM, run the deployment script with the full commit SHA and the path to
 the extracted artifact directory.
@@ -118,8 +124,18 @@ the extracted artifact directory.
 sudo bash deploy-ubuntu.sh <commit-sha> <artifact-directory>
 ```
 
-The script uses the Compose deployment in `/opt/helpdesk`, checks migration
-status, replaces the single container, and checks local health. If the new
+The script checks the archive checksum, confirms the image ID and revision
+label, and checks migration status. It replaces the single container in
+`/opt/helpdesk` and verifies local health and the running image ID. If the new
 container fails, it restores the previous image. For releases with pending
 migrations, review compatibility and apply the committed migrations during a
 maintenance window before deploying the image.
+
+To smoke test an existing image from a Docker-capable machine with Bash and
+Node.js, run the following from the checkout.
+
+```bash
+npm ci --prefix scripts/release-smoke
+(cd scripts/release-smoke && npx --no-install playwright install chromium)
+bash scripts/release-smoke/run.sh helpdesk:<commit-sha>
+```

@@ -10,6 +10,9 @@ on:
       - package*.json
       - client/**
       - server/**
+      - scripts/release-smoke/**
+      - scripts/deploy-ubuntu.sh
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -29,20 +32,35 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Reject vulnerable production dependencies
-        run: npm audit --omit=dev --audit-level=moderate
       - name: Build the Ubuntu image
-        run: docker build --tag "helpdesk:${GITHUB_SHA}" .
+        run: |
+          docker build --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "helpdesk:${GITHUB_SHA}" .
+          docker image inspect --format '{{.Id}}' "helpdesk:${GITHUB_SHA}" > helpdesk-image.id
+      - name: Install Chromium for the browser smoke test
+        working-directory: scripts/release-smoke
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - name: Smoke test the release image
+        run: bash scripts/release-smoke/run.sh "$(cat helpdesk-image.id)"
+      - name: Reject vulnerable production dependencies
+        if: success() || failure()
+        run: npm audit --omit=dev --audit-level=moderate
       - name: Export the image
+        if: github.event_name != 'pull_request'
         run: |
           set -o pipefail
+          test "$(docker image inspect --format '{{.Id}}' "helpdesk:${GITHUB_SHA}")" = "$(cat helpdesk-image.id)"
           docker save "helpdesk:${GITHUB_SHA}" | gzip > helpdesk-image.tar.gz
           sha256sum helpdesk-image.tar.gz > helpdesk-image.tar.gz.sha256
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: helpdesk-ubuntu-${{ github.sha }}
           path: |
             helpdesk-image.tar.gz
             helpdesk-image.tar.gz.sha256
+            helpdesk-image.id
           if-no-files-found: error
           retention-days: 7

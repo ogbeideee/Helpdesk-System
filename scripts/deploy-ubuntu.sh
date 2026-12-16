@@ -12,9 +12,12 @@ cd /opt/helpdesk
 exec 9>.deploy.lock
 flock -n 9
 
+image_id=$(cat "$artifact/helpdesk-image.id")
+[[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]]
 (cd "$artifact" && sha256sum --check --status helpdesk-image.tar.gz.sha256)
 docker load --input "$artifact/helpdesk-image.tar.gz"
-docker image inspect "helpdesk:$revision" >/dev/null
+[[ $(docker image inspect --format '{{.Id}}' "helpdesk:$revision") == "$image_id" ]]
+[[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id") == "$revision" ]]
 
 candidate=$(mktemp -p . .compose-candidate.XXXXXX)
 trap 'rm -f -- "$candidate"' EXIT
@@ -35,7 +38,8 @@ healthy() {
   return 1
 }
 
-if "${compose[@]}" up -d --no-deps --no-build helpdesk && healthy; then
+if "${compose[@]}" up -d --no-deps --no-build helpdesk && healthy &&
+   [[ $(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q helpdesk)") == "$image_id" ]]; then
   mv -- "$candidate" compose.override.yaml
   echo "Deployed helpdesk:$revision"
 else

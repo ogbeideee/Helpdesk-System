@@ -28,3 +28,4 @@ SQLite-to-Supabase-Migration-Inspection-Report.txt
 # Built by the image itself (see the `npm run build` step); copying the local
 # copy in first only risks shipping a stale bundle.
 client/dist/
+scripts/release-smoke/
