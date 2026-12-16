@@ -239,7 +239,7 @@ async function main() {
     // off rather than guessing.
     const noClean = await resolveAddressed({ body: 'Dear Dare Addressed, hi' }, prisma);
     eq('C2 no clean body means no hint', noClean.agentId, null);
-    check('C3 and the reason says why', /clean body/i.test(noClean.reason), noClean.reason);
+    eq('C3 the reason confirms no addressee was found', noClean.reason, 'no agent addressed by name');
 
     // The admin switch turns the whole thing off.
     await prisma.setting.create({

@@ -233,16 +233,19 @@ async function mkTicket(overrides = {}) {
   /* ==================================================================== */
   console.log('\n--- D. automatic assignment ---');
   {
-    // Group pool: everyone online. alice carries 2 open tickets and dave 2
-    // (from section C); bob and carol tie at zero, and the round-robin
-    // tiebreak (lastAssignedAt, then id) deterministically picks bob.
+    // Alice carries two open tickets and Bob has none. Both are eligible,
+    // so the oldest assignment timestamp wins regardless of open count.
+    await prisma.agent.update({ where: { id: alice.id }, data: { lastAssignedAt: new Date('2026-01-01') } });
+    await prisma.agent.updateMany({
+      where: { id: { in: [bob.id, carol.id, dave.id] } },
+      data: { lastAssignedAt: new Date('2026-01-02') },
+    });
     const decision = await assignmentEngine.assign(
       { category: 'Inquiry / Help', priority: 'moderate', text: 'a network problem', forceTeamId: net.id },
       prisma, QUIET
     );
     eq('D1 the group is kept', decision.teamId, net.id);
-    eq('D2 the pick is deterministic (lightest workload, then round-robin, then id)',
-      decision.agent.id, bob.id);
+    eq('D2 rotation picks the least recently assigned eligible agent', decision.agent.id, alice.id);
     eq('D3 the pick is not awaiting assignment', decision.awaitingAssignment, false);
   }
 
@@ -314,7 +317,7 @@ async function mkTicket(overrides = {}) {
       prisma, QUIET
     );
     const first = await pick();
-    eq('E1 the lowest-workload, least-recently-assigned agent wins', first.agent.id, p1.id);
+    eq('E1 the least-recently-assigned agent wins', first.agent.id, p1.id);
     const second = await pick();
     eq('E2 the round-robin tiebreak rotates to the other agent', second.agent.id, p2.id);
     const third = await pick();
