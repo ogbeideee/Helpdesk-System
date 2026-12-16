@@ -1,4 +1,4 @@
-const Excel = require('exceljs');
+const Workbook = require('../lib/reportWorkbook');
 const CATEGORIES = ['Infrastructure','User Support','Hardware','Projects'];
 const error = message => Object.assign(new Error(message), {status:400});
 const normal = value => value.toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -27,7 +27,7 @@ function plain(cell) {
 }
 async function parseReference(buffer) {
  checkArchive(buffer);
- const workbook=new Excel.Workbook();
+ const workbook=new Workbook();
  try {await workbook.xlsx.load(buffer);} catch {throw error('Could not read this .xlsx file.');}
  const sheet=workbook.worksheets.find(s=>{
  for(let i=1;i<=Math.min(s.rowCount,500);i++) if(normal(plain(s.getCell(`A${i}`)))==='executivesummary')return true;

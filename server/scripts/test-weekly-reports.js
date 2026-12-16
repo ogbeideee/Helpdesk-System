@@ -2,7 +2,7 @@ const testdb = require('./lib/testdb').use('weekly_reports');
 const assert = require('assert/strict');
 const prisma = require('../src/lib/prisma');
 const service = require('../src/services/weeklyReportService');
-const Excel = require('exceljs');
+const Workbook = require('../src/lib/reportWorkbook');
 const express = require('express');
 const {requireAuth,signToken} = require('../src/authMiddleware');
 async function main() {
@@ -35,19 +35,19 @@ async function main() {
  const races=await Promise.allSettled([service.save(a,r.week,r.data,r.version),service.save(a,r.week,r.data,r.version)]);
  assert.equal(races.filter(x=>x.status==='fulfilled').length,1);
  const buffer=await require('../src/services/weeklyReportExport').exportReport(a,r);
- const w=new Excel.Workbook();await w.xlsx.load(buffer);const s=w.worksheets[0];
+ const w=new Workbook();await w.xlsx.load(buffer);const s=w.worksheets[0];
  assert.equal(s.getCell('B3').value,a.name);assert.equal(s.getCell('A1').value,'Weekly IT Status Report');
  assert(s.getCell('B10').value.includes('DHCP issues: 2'));assert(s.getCell('B13').value.includes('=SUM(A1:A2)'));assert.equal(s.getCell('B13').type,Excel.ValueType.String);
  assert.equal(s.getColumn(2).width,72);assert(s.getCell('A7').isMerged);assert(s.getRow(10).height>=80.5);
  const longReport=structuredClone(r);
  longReport.data.activities[0].description='Network work '.repeat(300)+'END_OF_DESCRIPTION';
- const longBook=new Excel.Workbook();await longBook.xlsx.load(await require('../src/services/weeklyReportExport').exportReport(a,longReport));
+ const longBook=new Workbook();await longBook.xlsx.load(await require('../src/services/weeklyReportExport').exportReport(a,longReport));
  const longSheet=longBook.worksheets[0];
  assert(longSheet.rowCount>26);let foundEnd=false,foundPriorities=false;
  longSheet.eachRow(row=>{assert(row.height<=409);row.eachCell(cell=>{if(String(cell.value).includes('END_OF_DESCRIPTION'))foundEnd=true;if(cell.value==='Priorities for Next Week')foundPriorities=true;});});
  assert(foundEnd);assert(foundPriorities);
  // A previous workbook is personal reusable style/layout, never current facts.
- const referenceBook=new Excel.Workbook();await referenceBook.xlsx.load(buffer);
+ const referenceBook=new Workbook();await referenceBook.xlsx.load(buffer);
  referenceBook.worksheets[0].getCell('A7').value='I continued the rollout and resolved 999 obsolete incidents.';
  referenceBook.worksheets[0].getCell('A16').value='Continue platform testing.';
  referenceBook.worksheets[0].getColumn(2).width=60;
@@ -62,7 +62,7 @@ async function main() {
  const carried=await service.previous(a,'2026-10-12');assert(carried.activities.every(a=>a.count===0 && !a.description));
  const manual={summary:'Reviewed summary.',accomplishments:{...generated.preview.accomplishments,Projects:'Reviewed project work.'}};
  generated=await service.editDraft(a,r.week,generated.version,manual);assert.equal(generated.preview.summary,manual.summary);
- const reviewedBook=new Excel.Workbook();await reviewedBook.xlsx.load(await require('../src/services/weeklyReportExport').exportReport(a,generated));assert.equal(reviewedBook.worksheets[0].getCell('A7').value,manual.summary);assert.equal(reviewedBook.worksheets[0].getColumn(2).width,60);assert.equal(reviewedBook.worksheets[0].getCell('A6').font.size,14);
+ const reviewedBook=new Workbook();await reviewedBook.xlsx.load(await require('../src/services/weeklyReportExport').exportReport(a,generated));assert.equal(reviewedBook.worksheets[0].getCell('A7').value,manual.summary);assert.equal(reviewedBook.worksheets[0].getColumn(2).width,60);assert.equal(reviewedBook.worksheets[0].getCell('A6').font.size,14);
  let changed=structuredClone(generated.data);changed.activities[0].count=4;
  generated=await service.save(a,r.week,changed,generated.version);assert.equal(generated.draftReady,false);
  await assert.rejects(()=>service.editDraft(a,r.week,generated.version,manual),e=>e.status===409);
@@ -70,7 +70,7 @@ async function main() {
  await assert.rejects(()=>service.reference(a,Buffer.from('not an xlsx')),e=>e.status===400);
  const oversizedArchive=Buffer.from(referenceBuffer);const central=oversizedArchive.indexOf(Buffer.from([0x50,0x4b,0x01,0x02]));oversizedArchive.writeUInt32LE(0x7fffffff,central+24);
  await assert.rejects(()=>service.reference(a,oversizedArchive),e=>e.status===400);
- const formulaBook=new Excel.Workbook();await formulaBook.xlsx.load(referenceBuffer);formulaBook.worksheets[0].getCell('B10').value={formula:'SUM(1,2)'};
+ const formulaBook=new Workbook();await formulaBook.xlsx.load(referenceBuffer);formulaBook.worksheets[0].getCell('B10').value={formula:'SUM(1,2)'};
  await assert.rejects(async()=>service.reference(a,Buffer.from(await formulaBook.xlsx.writeBuffer())),e=>e.status===400);
  const writer=require('../src/services/weeklyReportWriter');
  await service.preferences(a,{favourites:['routine-13','routine-1']});

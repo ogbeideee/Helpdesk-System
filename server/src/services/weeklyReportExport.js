@@ -1,9 +1,9 @@
-const Excel = require('exceljs');
+const Workbook = require('../lib/reportWorkbook');
 const defaultLayout = require('./weeklyReportLayout.json');
 const { narrative, CATEGORIES } = require('./weeklyReportService');
 async function exportReport(agent, report) {
  const layout=report.data.generated?.layout || defaultLayout;
- const workbook = new Excel.Workbook();
+ const workbook = new Workbook();
  const sheet = workbook.addWorksheet(`${report.week} to ${report.friday}`);
  sheet.columns = layout.columns;
  const n = narrative(report);
