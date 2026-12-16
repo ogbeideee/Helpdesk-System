@@ -3,6 +3,7 @@ const assert = require('assert/strict');
 const prisma = require('../src/lib/prisma');
 const service = require('../src/services/weeklyReportService');
 const Workbook = require('../src/lib/reportWorkbook');
+const { ValueType } = require('exceljs/lib/doc/enums');
 const express = require('express');
 const {requireAuth,signToken} = require('../src/authMiddleware');
 async function main() {
@@ -37,7 +38,7 @@ async function main() {
  const buffer=await require('../src/services/weeklyReportExport').exportReport(a,r);
  const w=new Workbook();await w.xlsx.load(buffer);const s=w.worksheets[0];
  assert.equal(s.getCell('B3').value,a.name);assert.equal(s.getCell('A1').value,'Weekly IT Status Report');
- assert(s.getCell('B10').value.includes('DHCP issues: 2'));assert(s.getCell('B13').value.includes('=SUM(A1:A2)'));assert.equal(s.getCell('B13').type,Excel.ValueType.String);
+ assert(s.getCell('B10').value.includes('DHCP issues: 2'));assert(s.getCell('B13').value.includes('=SUM(A1:A2)'));assert.equal(s.getCell('B13').type,ValueType.String);
  assert.equal(s.getColumn(2).width,72);assert(s.getCell('A7').isMerged);assert(s.getRow(10).height>=80.5);
  const longReport=structuredClone(r);
  longReport.data.activities[0].description='Network work '.repeat(300)+'END_OF_DESCRIPTION';
