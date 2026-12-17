@@ -4028,7 +4028,9 @@ input[type='checkbox'] { width: auto; accent-color: var(--primary); }
 .ticket-workspace .ev.is-message .ev-bubble { margin-top: 7px; font-size: 14px; line-height: 1.55; }
 .ticket-workspace .message-ordinal { font-size: 11px; color: var(--muted); }
 .ticket-workspace .conversation-unread { color: var(--primary); font-weight: 600; }
-.reply-audience { font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; margin-bottom: 8px; }
+.reply-audience { padding: 12px 16px 0; font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
+.ticket-workspace .ticket-composer.is-internal:focus-within { border-left-color: var(--warning); }
+.ticket-workspace .is-internal .composer-toggle button.is-active { background: var(--warning-soft); color: var(--warning); }
 .ticket-composer.is-internal .composer { background: var(--warning-soft); }
 .is-internal .reply-audience, .insp-sub.warn-text { color: var(--warning); font-weight: 600; }
 .mobile-ticket-summary { display: flex; padding: 18px 20px; border-bottom: 1px solid var(--border-soft); }
