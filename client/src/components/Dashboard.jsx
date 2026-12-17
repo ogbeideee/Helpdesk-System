@@ -238,53 +238,10 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
   const groupMax = Math.max(1, ...groupEntries.map(([, v]) => Number(v)));
   const agentMax = Math.max(1, ...ticketsPerAgent.map((a) => a.openTickets || 0));
 
-  const kpis = useMemo(() => [
-    {
-      tone: 'primary',
-      label: 'Total Open',
-      value: totalOpen,
-      sub: 'Active queue',
-      segments: [
-        { key: 'new', value: counts.new || 0, pct: share(counts.new || 0, totalOpen), title: `${counts.new || 0} new` },
-        { key: 'progress', value: counts.inProgress || 0, pct: share(counts.inProgress || 0, totalOpen), title: `${counts.inProgress || 0} in progress` },
-      ],
-      note: totalOpen
-        ? `${counts.new || 0} New (${share(counts.new, totalOpen)}%) · ${counts.inProgress || 0} In Progress (${share(counts.inProgress, totalOpen)}%)`
-        : 'Nothing open',
-    },
-    {
-      tone: 'new',
-      label: 'New Triage',
-      value: counts.new,
-      sub: 'Awaiting triage',
-      segments: [{ key: 'new', value: counts.new || 0, pct: share(counts.new || 0, totalOpen), title: 'Share of open' }],
-      note: `${share(counts.new || 0, totalOpen)}% of open queue`,
-    },
-    {
-      tone: 'progress',
-      label: 'In Progress',
-      value: counts.inProgress,
-      sub: 'Being worked',
-      segments: [{ key: 'progress', value: counts.inProgress || 0, pct: share(counts.inProgress || 0, totalOpen), title: 'Share of open' }],
-      note: `${share(counts.inProgress || 0, totalOpen)}% of open queue`,
-    },
-    {
-      tone: 'unassigned',
-      label: 'Unassigned',
-      value: data?.unassigned,
-      sub: 'No owner yet',
-      segments: [{ key: 'unassigned', value: data?.unassigned || 0, pct: share(data?.unassigned || 0, totalOpen), title: 'Share of open' }],
-      note: totalOpen ? `${share(totalOpen - (data?.unassigned || 0), totalOpen)}% assigned` : 'No open tickets',
-    },
-    {
-      tone: 'critical',
-      label: 'Critical (P1)',
-      value: data?.critical,
-      sub: 'Highest priority',
-      segments: [{ key: 'critical', value: data?.critical || 0, pct: share(data?.critical || 0, totalOpen), title: 'Share of open' }],
-      note: data?.critical ? `${share(data.critical, totalOpen)}% of open queue` : 'No critical P1s',
-    },
-  ], [counts.new, counts.inProgress, data?.unassigned, data?.critical, totalOpen]);
+  const queueSegments = [
+    { key: 'new', value: counts.new || 0, pct: share(counts.new, totalOpen), title: `${counts.new || 0} new` },
+    { key: 'progress', value: counts.inProgress || 0, pct: share(counts.inProgress, totalOpen), title: `${counts.inProgress || 0} in progress` },
+  ];
 
   // The SLA figures ride on the same dashboard payload; no second fetch.
   const slaCards = useMemo(() => slaKpiCards(data?.sla, totalOpen), [data?.sla, totalOpen]);
@@ -293,68 +250,49 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
 
   const loading = !data;
   const rows = (recent || []).filter((ticket) => !recentState || ticket.state === recentState);
-  const [queue, ...queueCards] = kpis;
   const [compliance, responseBreaches, resolutionBreaches, approaching, avgResponse, avgResolution] = slaCards;
-  const hasBreaches = responseBreaches?.value > 0 || resolutionBreaches?.value > 0;
-
   return (
     <div className="page dashboard">
       <div className="dash-layout">
         <div className="dash-overview">
           <Panel
-            title="Active Queue Distribution"
-            icon="inbox"
-            className="dash-queue-overview"
-            action={!loading && <span className="dash-total tnum">Total <strong>{totalOpen}</strong> Open</span>}
+            title="Active queue" icon="inbox" className="dash-queue-overview"
+            action={<a className="btn-link" href="#/tickets">Team tickets</a>}
           >
             <div className="panel-body">
-              <div className="kpi-row">
-                {loading
-                  ? queueCards.map((card) => <KpiSkeleton key={card.label} />)
-                  : queueCards.map((card) => <KpiCard key={card.label} {...card} variant="tile" />)}
-              </div>
-              {!loading && (
-                <div className="dash-queue-meter kpi-new">
-                  <div className="dash-queue-caption"><span>Queue Ratio</span><span>{queue.note}</span></div>
-                  <KpiMeter segments={queue.segments} />
+              {loading ? <KpiSkeleton /> : <>
+                <div className="metric-lead"><strong>{totalOpen}</strong> open tickets</div>
+                <KpiMeter segments={queueSegments} />
+                <div className="metric-pair">{queueSegments.map(item =>
+                  <span key={item.key}>{item.title} ({item.pct}%)</span>)}</div>
+                <div className="metric-pair">
+                  <a href="#/tickets?agentId=unassigned">{data.unassigned} unassigned</a>
+                  <span className={data.critical ? 'danger-text' : ''}>{data.critical} critical (P1)</span>
                 </div>
-              )}
+              </>}
             </div>
           </Panel>
-          <Panel
-            title="SLA & Response Speed"
-            icon="activity"
-            className="dash-sla-overview"
-            action={hasBreaches && <span className="dash-health-badge is-danger">Breaches Recorded</span>}
-          >
+          <Panel title="SLA & response speed" icon="activity" className="dash-sla-overview"
+            action={<a className="btn-link" href="#/tickets?view=sla-overdue">Overdue tickets</a>}>
             <div className="panel-body">
-              {loading ? (
-                <div className="dash-sla-grid">
-                  <KpiSkeleton />
-                  <KpiSkeleton />
+              {loading ? <KpiSkeleton /> : compliance ? <>
+                <div className="metric-lead" title={responseBreaches.note}>
+                  <strong className={responseBreaches.value > 0 ? 'danger-text' : ''}>{responseBreaches.value ?? '—'}</strong> response breaches
                 </div>
-              ) : compliance ? (
-                <>
-                  <div className="dash-sla-grid">
-                    <KpiCard {...compliance} variant="ring" />
-                    <div className="dash-sla-details">
-                      <KpiCard {...responseBreaches} variant="line" />
-                      <KpiCard {...resolutionBreaches} variant="line" />
-                      <div className="dash-sla-times">
-                        <KpiCard {...avgResponse} variant="compact" />
-                        <KpiCard {...avgResolution} variant="compact" />
-                      </div>
-                    </div>
-                  </div>
-                </>
-              ) : <p className="muted small">SLA metrics unavailable.</p>}
+                <div className="metric-pair">
+                  <span title={resolutionBreaches.note}>{resolutionBreaches.value ?? '—'} resolution breaches</span>
+                  <span title={compliance.note}>{compliance.value ? `${compliance.value} compliant` : compliance.note}</span>
+                </div>
+                <div className="metric-pair">{[avgResponse, avgResolution].map(card =>
+                  <span key={card.label} title={card.note}>{card.label} <strong>{card.value ?? '—'}</strong></span>)}</div>
+              </> : <p className="muted small">SLA metrics unavailable.</p>}
             </div>
           </Panel>
         </div>
 
         <div className="dash-workspace">
           <Panel
-            title="Recent Tickets"
+            title="Recent tickets"
             className="panel-queue"
             action={
               <div className="dash-ticket-filters" role="group" aria-label="Filter recent tickets by status">
@@ -447,7 +385,7 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
           </Panel>
 
           <aside className="dash-rail">
-            <Panel title="Quick Operations" className="dash-operations">
+            <Panel title="Quick operations" className="dash-operations">
               <div className="panel-body is-tight">
                 <button className="rail-action" onClick={() => { window.location.hash = '/tickets/new'; }}>
                   <Icon name="plus" size={15} />
@@ -464,27 +402,27 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
               </div>
             </Panel>
 
-            <Panel title="My Workstation" className="dash-station">
+            <Panel title="My workstation" className="dash-station">
               <div className="panel-body">
                 <div className="rail-stat">
                   <Icon name="tickets" size={15} className="rail-stat-icon" />
                   <span>Open tickets</span>
-                  <strong className="tnum">{mine ? mine.openTickets : '—'}</strong>
+                  <strong className={mine?.openTickets === 0 ? 'tnum is-zero' : 'tnum'}>{mine ? mine.openTickets : '—'}</strong>
                 </div>
                 <div className="rail-stat">
                   <Icon name="inbox" size={15} className="rail-stat-icon is-new" />
                   <span>Awaiting my triage</span>
-                  <strong className="tnum">{mine ? mine.newTickets : '—'}</strong>
+                  <strong className={mine?.newTickets === 0 ? 'tnum is-zero' : 'tnum'}>{mine ? mine.newTickets : '—'}</strong>
                 </div>
                 <div className="rail-stat">
                   <Icon name="clock" size={15} className="rail-stat-icon is-progress" />
                   <span>In progress</span>
-                  <strong className="tnum">{mine ? mine.inProgressTickets : '—'}</strong>
+                  <strong className={mine?.inProgressTickets === 0 ? 'tnum is-zero' : 'tnum'}>{mine ? mine.inProgressTickets : '—'}</strong>
                 </div>
                 <div className="rail-stat">
                   <Icon name="handovers" size={15} className="rail-stat-icon is-handover" />
                   <span>Handovers pending</span>
-                  <strong className="tnum">{handoverCount}</strong>
+                  <strong className={handoverCount === 0 ? 'tnum is-zero' : 'tnum'}>{handoverCount}</strong>
                 </div>
                 <button
                   className="btn btn-secondary btn-block rail-cta"
@@ -500,14 +438,14 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
 
         <div className="dash-breakdowns">
           {approaching && (
-            <Panel title="Approaching Breach" icon="clock">
+            <Panel title="Approaching breach" icon="clock">
               <div className="panel-body">
                 <strong className="tnum">{approaching.value}</strong>
                 <div className="kpi-note">{approaching.note}</div>
               </div>
             </Panel>
           )}
-          <Panel title="Open by Priority" icon="activity">
+          <Panel title="Open by priority" icon="activity">
             <div className="panel-body">
               {PRIORITIES.map((p) => (
                 <MeterRow
@@ -521,7 +459,7 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
             </div>
           </Panel>
 
-          <Panel title="Open by Category" icon="folder">
+          <Panel title="Open by category" icon="folder">
             <div className="panel-body">
               {categoryRows.map((r) => (
                 <MeterRow
@@ -534,7 +472,7 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
               ))}
             </div>
           </Panel>
-          <Panel title="Open by Group" icon="groups">
+          <Panel title="Open by group" icon="groups">
             <div className="panel-body">
               {groupEntries.length === 0 ? (
                 <p className="muted small">No active groups.</p>
@@ -549,7 +487,7 @@ export default function Dashboard({ onOpen, me, handoverCount = 0 }) {
           </Panel>
 
           <Panel
-            title="Agent Workload"
+            title="Agent workload"
             icon="agents"
             action={<span className="panel-note">Open · new + in progress</span>}
           >

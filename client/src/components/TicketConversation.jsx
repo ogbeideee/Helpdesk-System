@@ -30,6 +30,8 @@ export function Conversation({ ticket, events, handovers, originalAttachments, o
   const sections = conversationSections(events, expanded, unreadIds);
   const references = conversationReferences(ticket, events);
   const rows = conversationRows(ticket, events, sections.messages);
+  const firstNew = rows.findIndex(row => row.event === sections.firstUnread);
+  const focusNew = firstNew >= 0 && !expanded;
   const messageId = key => `conversation-${ticket.id}-${key}`;
   function revealMessage(key) { setExpanded(true); setJumpTarget(key); }
   async function loadFullHistory() { if (await onLoadHistory?.()) setExpanded(true); }
@@ -75,14 +77,17 @@ export function Conversation({ ticket, events, handovers, originalAttachments, o
       <div className="activity-rail">
         {tab === 'conversation' ? <>
         <p className="conversation-caption">{sections.totalMessages + 1 + (ticket.history?.olderReplyCount || 0)} messages · Oldest first · Times recorded by helpdesk</p>
+        {focusNew && <button className="btn btn-ghost phone-history" onClick={() => setExpanded(true)}>Show earlier messages</button>}
+        <div className={focusNew ? 'earlier-message' : undefined}>
         <div className="conversation-date">{conversationDate(ticket.createdAt).label}</div>
         <OriginalMessage ticket={ticket} attachments={originalAttachments} messageId={messageId('original')}
           references={references} onReveal={revealMessage} />
+        </div>
         {ticket.history?.olderReplyCount > 0 && <button className="conversation-gap btn btn-secondary btn-sm" disabled={historyBusy} onClick={loadFullHistory}>{historyBusy ? 'Loading history…' : `Load ${ticket.history.olderReplyCount} earlier replies`}</button>}
         {historyError && <p className="inline-load-error" role="alert">{historyError} <button className="btn-link" onClick={onLoadHistory}>Retry</button></p>}
-        {sections.hiddenCount > 0 && <p className="conversation-caption">Showing {sections.messages.length} of {sections.totalMessages} replies · Original request always shown</p>}
+        {sections.hiddenCount > 0 && <p className="conversation-caption">Showing {sections.messages.length} of {sections.totalMessages} replies</p>}
         {expanded && sections.totalMessages > 5 && <button className="btn btn-ghost btn-sm" onClick={() => setExpanded(false)}>Collapse older messages</button>}
-        {rows.map(({ event: ev, number, gapBefore, dateLabel }) => <div key={references.find(reference => reference.number === number).key}>
+        {rows.map(({ event: ev, number, gapBefore, dateLabel }, index) => <div className={focusNew && index < firstNew ? 'earlier-message' : undefined} key={references.find(reference => reference.number === number).key}>
           {gapBefore > 0 && <button className="conversation-gap btn btn-ghost btn-sm" onClick={() => setExpanded(true)}>{gapBefore} earlier {gapBefore === 1 ? 'message hidden' : 'messages hidden'} · Show all</button>}
           {dateLabel && <div className="conversation-date">{dateLabel}</div>}
           {ev === sections.firstUnread && <div className="conversation-unread" role="separator" aria-label="New since your last visit">New since your last visit</div>}

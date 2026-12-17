@@ -29,6 +29,10 @@ function GlobalSearch({ people, onFirstUse, routeKey }) {
   const { open, setOpen, close, anchorProps } = usePopover();
   const inputRef = useRef(null);
 
+  useEffect(() => {
+    if (open && document.activeElement !== inputRef.current) inputRef.current?.focus();
+  }, [open]);
+
   // Ctrl/Cmd-K focuses the field from anywhere, matching the hint shown in it.
   useEffect(() => {
     const onKey = (e) => {
@@ -133,6 +137,8 @@ function GlobalSearch({ people, onFirstUse, routeKey }) {
 
   return (
     <div {...anchorProps} className={`${anchorProps.className} global-search`}>
+      <button className="btn btn-ghost phone-search" aria-label="Search" aria-expanded={open}
+        onClick={() => { setOpen(!open); onFirstUse(); }}><Icon name="search" size={17} /></button>
       <div className={`search-field search-field-global ${open ? 'is-open' : ''}`}>
         <span className="search-icon"><Icon name="search" size={15} /></span>
         <input
@@ -282,7 +288,7 @@ function AccountMenu({ me, isAdmin, onLogout }) {
 /* Header                                                              */
 /* ------------------------------------------------------------------ */
 
-export default function TopBar({ title, subtitle, dev, me, isAdmin, navOpen, onOpenNav, onLogout, routeKey }) {
+export default function TopBar({ showCreate, title, subtitle, dev, me, isAdmin, navOpen, onOpenNav, onLogout, routeKey }) {
   const [people, setPeople] = useState([]);
   const peopleAsked = useRef(false);
 
@@ -321,6 +327,7 @@ export default function TopBar({ title, subtitle, dev, me, isAdmin, navOpen, onO
       <GlobalSearch people={people} onFirstUse={loadPeople} routeKey={routeKey} />
 
       <div className="topbar-actions">
+        {showCreate && <button className="btn btn-primary header-new" onClick={() => { window.location.hash = '/tickets/new'; }}>New ticket</button>}
         <ReadStatus />
         <ThemeToggle />
         <NotificationBell />

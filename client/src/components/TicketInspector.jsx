@@ -16,7 +16,7 @@ import {
   canRequest as raCanRequest, allowedActions as raAllowedActions,
   durationLabel as raDuration, liveSession as raLive, historyRows as raHistoryRows,
 } from '../remoteAccessView.js';
-import { StateBadge, ConfirmationChip, Avatar, fmtDateTime, timeAgo } from './ui.jsx';
+import { StateBadge, ConfirmationChip, fmtDateTime, timeAgo } from './ui.jsx';
 import { requiredSkillOf, skillLabel, assigneeBelowRequired } from '../ticketSkillView.js';
 import { ticketPropertyChanges } from '../ticketPropertiesView.js';
 
@@ -126,17 +126,6 @@ export function PropertiesCard({ ticket, busy, groupPick, setGroupPick, run, me 
         }}>{busy ? 'Saving…' : 'Save changes'}</button>
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setPriorityPick(ticket.priority); setCategoryPick(ticket.category); setGroupPick(ticket.team?.key || ''); }}>Cancel</button>
       </div>}
-
-      <Row label="Assigned to">
-        {ticket.assignedAgent ? (
-          <>
-            <span className="cell-agent">
-              <Avatar name={ticket.assignedAgent.name} size={22} />
-              <span className="insp-strong">{ticket.assignedAgent.name}</span>
-            </span>
-          </>
-        ) : <span className="unassigned-tag">Unassigned</span>}
-      </Row>
 
       {requiredSkill && (
         <Row label="Skill required">

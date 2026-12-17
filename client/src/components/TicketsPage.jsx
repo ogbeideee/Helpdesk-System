@@ -108,7 +108,6 @@ function SkeletonRows({ rows = 6, columns }) {
       {Array.from({ length: rows }).map((_, i) => (
         <tr key={i} className="skeleton-row">
           <td className="select-cell" />
-          <td><span className="sk" style={{ width: 74 }} /></td>
           <td>
             <span className="sk" style={{ width: `${55 + ((i * 13) % 30)}%` }} />
             <span className="sk sk-sm" style={{ width: '38%' }} />
@@ -118,8 +117,7 @@ function SkeletonRows({ rows = 6, columns }) {
           <td><span className="sk" style={{ width: 56 }} /></td>
           {/* The placeholders track the real column set, so switching density
               does not shift every cell one column to the left while loading. */}
-          {columns.group && <td><span className="sk" style={{ width: 88 }} /></td>}
-          {columns.agent && <td><span className="sk" style={{ width: 96 }} /></td>}
+          {(columns.agent || columns.group) && <td><span className="sk" style={{ width: 96 }} /></td>}
           {columns.age && <td><span className="sk" style={{ width: 48 }} /></td>}
           {columns.activity && <td><span className="sk" style={{ width: 62 }} /></td>}
           <td />
@@ -144,6 +142,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const [density, setDensity] = useState(readDensity);
   const [showActivity, setShowActivity] = useState(readShowActivity);
   const rowMenu = usePopover();
@@ -359,6 +358,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
 
   const anyFilter = Object.values(filters).some(Boolean);
   const quickView = activeQuickView(filters);
+  const views = QUICK_VIEWS.filter(v => !personal || v.key === 'sla-overdue' || v.key === filters.view);
   const counts = queueCounts(rawCounts);
   // Chips arrive with the rows, so they are absent on the very first paint.
   // A tab reading "New (0)" while the request is still out would be a lie.
@@ -391,25 +391,6 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
           <SavedTicketViews agentId={agent.id} filters={filters} sort={sort} onApply={applyPersonalFilters} />
         </>
       )}
-      {/* The quick views are the front door: four questions an agent asks
-          every day, each one click and each one a complete filter of its own.
-          They sit above the control strip because they are a shortcut past it,
-          not another control inside it. */}
-      <div className="quick-views" role="group" aria-label="Quick views">
-        {QUICK_VIEWS.filter((v) => !personal || v.key === 'sla-overdue').map((v) => (
-          <button
-            key={v.key}
-            type="button"
-            className={`quick-view ${filters.view === v.key ? 'is-active' : ''}`}
-            aria-pressed={filters.view === v.key}
-            onClick={() => applyQuickView(v.key)}
-          >
-            {v.label}
-            {showCounts && <span className="quick-view-count tnum">{counts.views[v.key]}</span>}
-          </button>
-        ))}
-      </div>
-
       {/* Status segments, sort and filters read as one control strip, not a
           form. Search is not here: the header's search is the product's, it
           is on every screen, and a second field doing the same job in one
@@ -440,6 +421,17 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
           ))}
         </div>
 
+        <select className="phone-view" aria-label="Ticket view" value={filters.view || filters.status || ''}
+          onChange={e => QUICK_VIEWS.some(v => v.key === e.target.value) ? applyQuickView(e.target.value) : setFilter('status', e.target.value)}>
+          <option value="">All {showCounts && counts.matching}</option>
+          {STATES.map(s => <option key={s.value} value={s.value}>{s.label} {showCounts && counts.byStatus[s.value]}</option>)}
+          {views.map(v =>
+            <option key={v.key} value={v.key}>{v.label} {showCounts && counts.views[v.key]}</option>)}
+        </select>
+        <button className="btn btn-ghost phone-select" disabled={bulkBusy} onClick={() => {
+          if (selecting || selectedIds.size) setSelectedIds(new Set());
+          setSelecting(!selecting && !selectedIds.size);
+        }}>{selecting || selectedIds.size ? 'Done' : 'Select'}</button>
         <SortControl sort={sort} setSort={changeSort} />
 
         {/* Row display — density and the optional Last activity column. Both
@@ -453,10 +445,11 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
             aria-haspopup="menu"
             aria-expanded={rowMenu.open}
             onClick={rowMenu.toggle}
+            aria-label="Row display"
             title="Rows — density and which columns to show"
           >
             <Icon name="rows" size={15} />
-            <span className="sr-only">Row display</span>
+            <span className="density-label">{density === 'compact' ? 'Compact' : 'Row display'}</span>
           </button>
           {rowMenu.open && (
             <div className="menu menu-right" role="menu" aria-label="Row display">
@@ -508,6 +501,22 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
           New ticket
         </button>
       </div>
+      <div className="quick-views" role="group" aria-label="Quick views">
+        {views.map((v) => (
+          <button
+            key={v.key}
+            type="button"
+            className={`quick-view ${filters.view === v.key ? 'is-active' : ''}`}
+            aria-pressed={filters.view === v.key}
+            onClick={() => applyQuickView(v.key)}
+          >
+            {v.label}
+            {showCounts && <span className="quick-view-count tnum">{counts.views[v.key]}</span>}
+          </button>
+        ))}
+      </div>
+
+
 
       {/* Collapsed by default: the first ticket should not have to queue behind
           a form. An active filter stays on screen as a chip instead, so
@@ -653,7 +662,7 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
       {error && <ErrorState message={error} onRetry={load} />}
 
       {!error && (
-        <div className="queue-table-wrap queue-cards">
+        <div className="queue-table-wrap queue-cards" data-selecting={selecting || selectedIds.size > 0}>
           <table className={`queue-table ${density === 'compact' ? 'is-compact' : ''}`}>
             <thead>
               <tr>
@@ -670,13 +679,11 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
                     the main clue for deciding what to open — is whatever they
                     leave behind. These widths are therefore a budget: trim one
                     and the subject gets the difference. */}
-                <Th id="ticket" sort={sort} setSort={changeSort} width={100}>Ticket</Th>
-                <Th id={null}>Subject &amp; requester</Th>
-                <Th id="status" sort={sort} setSort={changeSort} width={112}>Status</Th>
+                <Th id="ticket" sort={sort} setSort={changeSort}>Ticket # · Subject</Th>
+                <Th id="status" sort={sort} setSort={changeSort} width={136}>Status</Th>
                 <Th id="priority" sort={sort} setSort={changeSort} width={104}>Priority</Th>
-                <Th id="sla" sort={sort} setSort={changeSort} width={248}>SLA</Th>
-                {columns.group && <Th id={null} width={132}>Group</Th>}
-                {columns.agent && <Th id={null} width={142}>Assigned to</Th>}
+                <Th id="sla" sort={sort} setSort={changeSort} width={202}>SLA</Th>
+                {(columns.agent || columns.group) && <Th id={null} width={168}>{columns.agent ? 'Assigned to' : 'Group'}</Th>}
                 {columns.age && <Th id="created" sort={sort} setSort={changeSort} width={72} align="right">Created</Th>}
                 {columns.activity && <Th id="updated" sort={sort} setSort={changeSort} width={92} align="right">Last activity</Th>}
                 <th style={{ width: 30 }} aria-label="Open" />
@@ -717,12 +724,10 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
                         aria-label={`Select ${t.ticketNumber}`}
                       />
                     </td>
-                    <td data-label="Ticket">
-                      <span className="cell-id">{t.ticketNumber}</span>
-                    </td>
                     <td data-label="Subject" className="cell-main">
                       <span className="cell-subject">{t.shortDescription}</span>
                       <span className="cell-requester">
+                        <span data-label="Ticket" className="cell-id">{t.ticketNumber}</span> · {' '}
                         {t.requesterName || t.requesterEmail}
                         {t.requesterName && <span className="muted"> · {t.requesterEmail}</span>}
                       </span>
@@ -742,23 +747,17 @@ export default function TicketsPage({ onOpen, initialFilters, agent, personal = 
                     </td>
                     <td data-label="Priority"><PriorityBadge priority={t.priority} /></td>
                     <td data-label="SLA"><SlaCell ticket={t} /></td>
-                    {columns.group && (
-                      <td data-label="Group">
-                        {t.team?.name
-                          ? <span className="group-tag" title={t.team.name}>{t.team.name}</span>
-                          : <span className="muted small">Triage</span>}
-                      </td>
-                    )}
-                    {columns.agent && (
+                    {(columns.agent || columns.group) && (
                       <td data-label="Assigned to">
-                        {t.assignedAgent ? (
+                        {columns.agent && (t.assignedAgent ? (
                           <span className="cell-agent">
                             <Avatar name={t.assignedAgent.name} size={22} />
                             <span className="cell-agent-name" title={t.assignedAgent.name}>{t.assignedAgent.name}</span>
                           </span>
                         ) : (
                           <span className="unassigned-tag">Unassigned</span>
-                        )}
+                        ))}
+                        {columns.group && <span data-label="Group" className="owner-group" title={t.team?.name}>{t.team?.name || 'Triage'}</span>}
                       </td>
                     )}
                     {columns.age && (

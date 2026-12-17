@@ -247,16 +247,6 @@ export default function TicketDetail({ id, me, onChanged, queueLabel, onReturnTo
             {open && <button className="btn btn-ghost btn-sm" onClick={() => { const input = document.getElementById('ticket-reply'); input?.focus(); input?.scrollIntoView({ block: 'center' }); }}>Write reply</button>}
           </div>
           <SlaCard ticket={ticket} />
-          <div className="ticket-properties-region" id="ticket-properties">
-          <PropertiesCard
-            ticket={ticket}
-            busy={busy}
-            groupPick={groupPick}
-            setGroupPick={value => { dirtyGroup.current = value !== (ticket.team?.key || ''); setGroupPick(value); }}
-            run={run}
-            me={me}
-          />
-          </div>
           <section className="insp-section ticket-primary-actions">
             <h2 className="insp-title">Actions</h2>
             <PrimaryActions
@@ -273,6 +263,16 @@ export default function TicketDetail({ id, me, onChanged, queueLabel, onReturnTo
               onHandover={() => setHandoverOpen(true)}
             />
           </section>
+          <div className="ticket-properties-region" id="ticket-properties">
+          <PropertiesCard
+            ticket={ticket}
+            busy={busy}
+            groupPick={groupPick}
+            setGroupPick={value => { dirtyGroup.current = value !== (ticket.team?.key || ''); setGroupPick(value); }}
+            run={run}
+            me={me}
+          />
+          </div>
           {secondaryError && <div className="insp-section inline-load-error" role="status">{secondaryError} <button className="btn-link" onClick={refreshSecondaryData}>Retry</button></div>}
           <div className="ticket-secondary-region">
           {raSessions !== null && (
@@ -399,7 +399,13 @@ function Composer({ ticket, noteText, setNoteText, noteMode, setNoteMode, busy, 
         </div>
       </div>
       <div className="composer">
+        <div className="reply-audience" id="reply-audience" role="status">
+            {isPublic
+              ? ticket.requesterEmail ? `Will email ${ticket.requesterEmail}` : 'No requester email on file'
+              : 'Internal — only visible to the team.'}
+        </div>
         <textarea
+          aria-describedby="reply-audience"
           id="ticket-reply"
           aria-label={isPublic ? 'Reply to requester' : 'Internal note'}
           rows={3}
@@ -410,9 +416,7 @@ function Composer({ ticket, noteText, setNoteText, noteMode, setNoteMode, busy, 
         <div className="composer-toolbar">
           <div className="muted small">
             {noteText && <span className={draftSaved ? 'draft-status' : 'draft-status warn-text'} role="status">{draftSaved ? 'Draft saved in this tab' : 'Draft could not be saved — keep this page open'}<br /></span>}
-            {isPublic
-              ? ticket.requesterEmail ? `Will email ${ticket.requesterEmail}` : 'No requester email on file'
-              : 'Internal — only visible to the team.'}
+
           </div>
           <div className="btn-row">
             <button
@@ -425,7 +429,7 @@ function Composer({ ticket, noteText, setNoteText, noteMode, setNoteMode, busy, 
               disabled={busy || !noteText.trim()}
               onClick={onSend}
             >
-              {isPublic ? 'Send Reply' : 'Add note'}
+              {isPublic ? 'Send Reply' : 'Save internal note'}
             </button>
           </div>
         </div>

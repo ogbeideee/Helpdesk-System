@@ -15,7 +15,12 @@ import OperationsSettings from './OperationsSettings.jsx';
  * duplicated here: appearance lives in the header theme toggle, availability
  * in the navigation rail — the page says so instead of rebuilding them.
  */
-export default function SettingsPage({ me, onUpdated }) {
+export default function SettingsPage({ me, onUpdated, section }) {
+  const groups = { Personal: { profile: 'Profile', security: 'Security', preferences: 'Preferences' } };
+  if (me.role === 'admin') groups.Administration = {
+    intake: 'Intake review', triage: 'Email triage', aliases: 'Intake & aliases', operations: 'Operations',
+  };
+  const pane = Object.values(groups).some(items => Object.hasOwn(items, section)) ? section : 'profile';
   const [name, setName] = useState(me.name || '');
   const [nameBusy, setNameBusy] = useState(false);
   const [pw, setPw] = useState({ currentPassword: '', newPassword: '', confirm: '' });
@@ -71,7 +76,15 @@ export default function SettingsPage({ me, onUpdated }) {
 
   return (
     <div className="page settings-page">
-      <section className="card">
+      <nav className="settings-nav" aria-label="Settings">
+        {Object.entries(groups).map(([label, items]) => <div key={label}>
+          <strong>{label}</strong>
+          {Object.entries(items).map(([id, text]) => <a key={id} href={`#/settings?section=${id}`}
+            aria-current={pane === id ? 'page' : undefined}>{text}</a>)}
+        </div>)}
+      </nav>
+      <div className="settings-content">
+      <section hidden={pane !== 'profile'} className="card">
         <div className="card-head">
           <h2>Profile</h2>
           <span className="muted small">How you appear across the console</span>
@@ -113,7 +126,7 @@ export default function SettingsPage({ me, onUpdated }) {
           </button>
         </div>
       </section>
-      <form className="card" method="post" aria-labelledby="settings-security-heading" noValidate onSubmit={(e) => {
+      <form hidden={pane !== 'security'} className="card" method="post" aria-labelledby="settings-security-heading" noValidate onSubmit={(e) => {
         e.preventDefault();
         if (!pwBusy) savePassword();
       }}>
@@ -162,7 +175,7 @@ export default function SettingsPage({ me, onUpdated }) {
         </div>
       </form>
 
-      <section className="card">
+      <section hidden={pane !== 'preferences'} className="card">
         <div className="card-head">
           <h2>Preferences</h2>
         </div>
@@ -185,10 +198,11 @@ export default function SettingsPage({ me, onUpdated }) {
         </ul>
       </section>
 
-      {me.role === 'admin' && <EmailTriageSettings />}
-      {me.role === 'admin' && <IntakeReview />}
-      {me.role === 'admin' && <OperationsSettings />}
+      {me.role === 'admin' && <div hidden={pane !== 'triage'}><EmailTriageSettings /></div>}
+      {me.role === 'admin' && <div hidden={pane !== 'intake'}><IntakeReview /></div>}
+      {me.role === 'admin' && <div hidden={pane !== 'aliases' && pane !== 'operations'}><OperationsSettings aliases={pane === 'aliases'} /></div>}
 
+      </div>
       {toastNode}
     </div>
   );

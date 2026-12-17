@@ -3,7 +3,16 @@
 Current checkpoint. Update this at the end of every task.
 Architecture and conventions live in `../CLAUDE.md`.
 
-_Last updated: 2026-12-16_
+_Last updated: 2026-12-17_
+
+## Review branch UI
+
+The queue now groups ticket identity and ownership, with selection and search
+controls on phones. Ticket detail puts the owner and actions before properties,
+identifies the reply audience above the editor and opens at unread replies on
+phones. Settings sections have hash links, including `#/settings?section=intake`.
+The release browser smoke covers queue layout in both themes, mobile selection
+and the intake link. These changes are for review only. Production is unchanged.
 
 ## Current Phase
 

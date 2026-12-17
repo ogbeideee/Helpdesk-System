@@ -12,6 +12,16 @@ async function signIn(page, email) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
+async function checkQueueThemes(page) {
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme);
+    await page.locator('.queue-cards .cell-subject').first().waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `Queue overflows in ${colorScheme} mode at ${page.viewportSize().width}px`);
+  }
+}
+
 async function smoke() {
   if (!baseUrl || !password) throw new Error('Run the smoke test with scripts/release-smoke/run.sh');
   const browser = await chromium.launch();
@@ -21,6 +31,7 @@ async function smoke() {
     await signIn(desktop, 'agent@example.com');
     await desktop.getByRole('navigation').getByRole('button', { name: /^My Tickets\b/ }).click();
     await desktop.getByRole('heading', { name: /^My Tickets\b/ }).waitFor();
+    await checkQueueThemes(desktop);
     await desktop.getByText('Release smoke test ticket', { exact: true }).click();
     await desktop.waitForURL(/#\/tickets\/\d+/);
     const ticketId = desktop.url().match(/#\/tickets\/(\d+)/)[1];
@@ -49,7 +60,12 @@ async function smoke() {
     await mobile.getByRole('navigation').getByRole('button', { name: /^Team Tickets\b/ }).click();
     await mobile.getByRole('heading', { name: /^Team Tickets\b/ }).waitFor();
     assert.equal(await drawer.getAttribute('aria-expanded'), 'false');
+    await checkQueueThemes(mobile);
+    await mobile.getByRole('button', { name: 'Select', exact: true }).click();
+    await mobile.locator('.queue-cards td input[type=checkbox]').first().check();
+    await mobile.getByRole('button', { name: 'Done', exact: true }).click();
     await mobile.goto(`${baseUrl}/#/settings`);
+    await mobile.getByRole('link', { name: 'Intake review', exact: true }).click();
     await mobile.getByRole('heading', { name: 'Intake review', exact: true }).waitFor();
     await mobile.getByText('No messages in this list.', { exact: true }).waitFor();
   } finally {

@@ -161,7 +161,7 @@ export default function NotificationBell() {
                     <strong>{n.title}</strong>
                     {n.body && <span className="notif-text">{n.body}</span>}
                     <span className="notif-meta">
-                      {n.type === 'intake_review' && <a href="#/settings" className="notif-link" onClick={() => { close(); if (!n.readAt) markRead([n.id]); }}>Review intake</a>}
+                      {n.type === 'intake_review' && <a href="#/settings?section=intake" className="notif-link" onClick={() => { close(); if (!n.readAt) markRead([n.id]); }}>Review intake</a>}
                       {n.ticket && (
                         <a
                           href={`#/tickets/${n.ticket.id}`}

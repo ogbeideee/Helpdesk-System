@@ -310,7 +310,7 @@ export default function App() {
       content = <HandoversPage me={me} onCountChange={setHandoverCount} />;
       break;
     case 'settings':
-      content = <SettingsPage me={me} onUpdated={setMe} />;
+      content = <SettingsPage section={route.query.section} me={me} onUpdated={setMe} />;
       break;
     case 'agents':
       content = isAdmin ? <AgentsPage me={me} /> : <Denied />;
@@ -464,6 +464,7 @@ export default function App() {
 
       <div className="workspace">
         <TopBar
+          showCreate={route.name === 'list' || route.name === 'my-tickets'}
           title={title}
           subtitle={subtitle}
           dev={!pageMeta?.title && meta.dev}
@@ -476,7 +477,7 @@ export default function App() {
         />
         <main className="content">
           <PageHeaderContext.Provider value={setPageMeta}>
-            <ErrorBoundary key={route.name + (route.id ?? '') + (route.search || '')}>
+            <ErrorBoundary key={route.name + (route.id ?? '') + (route.name === 'settings' ? '' : route.search || '')}>
               <Suspense fallback={<div className="page"><span className="spinner" /></div>}>{content}</Suspense>
             </ErrorBoundary>
           </PageHeaderContext.Provider>
